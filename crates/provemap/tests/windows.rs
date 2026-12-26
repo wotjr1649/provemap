@@ -973,6 +973,31 @@ fn explore_impact_looks_through_no_more_of_the_programs_past_the_cap_than_its_bo
     );
 }
 
+/// What is past the cap is read under one bound for an answer, a file the index has not taken in like one it recorded.
+#[test]
+fn explore_users_reads_no_more_of_the_files_past_the_cap_than_its_bound() {
+    let f = Fixture::new();
+    f.files(&[("a.ts", "export function goal() {}\n")]);
+    f.run("index");
+    // 27 MiB each: four fit the bound of 128 MiB together and the fifth does not
+    let big = ("x".repeat(1022) + "\n\n").repeat(27 << 10) + "`goal`\n";
+    for name in ["a.md", "b.md", "c.md", "d.md", "e.md"] {
+        f.files(&[(name, &big)]);
+    }
+    for indexed in [false, true] {
+        if indexed {
+            f.run("index");
+        }
+        let (_, users) = f.explore("goal", "users");
+        for name in ["a.md", "b.md", "c.md", "d.md"] {
+            assert!(users.contains(&format!("{name}:")), "{indexed}: {users}");
+        }
+        assert!(!users.contains("e.md:"), "{indexed}: {users}");
+        assert!(users.contains("not read (too_large)"), "{indexed}: {users}");
+        assert!(users.contains("\nNOT complete"), "{indexed}: {users}");
+    }
+}
+
 impl Fixture {
     /// Writes files of the repository, with the directories they are in.
     fn files(&self, files: &[(&str, &str)]) {
@@ -1777,6 +1802,47 @@ fn explore_reads_a_file_past_the_size_cap_as_text() {
     );
     assert!(answer.contains("NOT complete, 1 line open:"), "{answer}");
     assert!(answer.contains("comment  src/big.ts:2"), "{answer}");
+}
+
+/// A file past the size cap that was added after the index is read as one the index recorded as too large: the answer
+/// is the same before the next index as after it.
+#[test]
+fn explore_searches_a_new_file_past_the_size_cap() {
+    let f = Fixture::new();
+    f.files(&[(
+        "src/m.ts",
+        "export function target(): number {\n  return 1;\n}\n",
+    )]);
+    f.run("index");
+    let padding = format!("// {}\n", "x".repeat(1000)).repeat(4300);
+    let big = format!("target();\n// target is named here\n{padding}");
+    let notes = format!("`target` is named here\n\n{padding}");
+    let data = format!("target: 1\n{}", padding.replace("//", "#"));
+    f.files(&[
+        ("src/big.ts", &big),
+        ("docs/big.md", &notes),
+        ("data/big.yaml", &data),
+    ]);
+    // all but the line that says which graph answered
+    let asked = |f: &Fixture| {
+        [("target", "users"), ("target", "impact"), ("target", "")].map(|(query, view)| {
+            let (code, answer) = f.explore(query, view);
+            let body = answer.split_once('\n').unwrap().1.to_owned();
+            (code, body)
+        })
+    };
+    let before = asked(&f);
+    let users = &before[0].1;
+    for line in [
+        "  text, not indexed (too_large)  src/big.ts:1  target();\n",
+        "comment  src/big.ts:2",
+        "docs/big.md:1",
+    ] {
+        assert!(users.contains(line), "{line}: {users}");
+    }
+    assert!(!users.contains("not read (too_large)"), "{users}");
+    f.run("index");
+    assert_eq!(before, asked(&f));
 }
 
 /// Files changed since the index do not crowd out what the graph still knows: one line names a few and counts the rest.
@@ -4287,6 +4353,181 @@ fn explore_path_runs_the_lines_a_javascript_class_holds_for_what_it_makes() {
     assert!(path.contains("\nroute 1 of "), "{path}");
 }
 
+/// Making a class runs no function that a field holds as a part of its value: a member of an object or an element of an
+/// array, one value of `?:`, `??`, `||` or `&&`, the last of a sequence, or what a class expression waits to run. All
+/// else of the value runs, and a chain that starts at the class or names the field has every line.
+#[test]
+fn explore_path_runs_no_function_that_a_field_holds_inside_its_value() {
+    let f = Fixture::new();
+    // the class, its field, what making one runs and what it only holds
+    let classes: [(&str, &str, &[&str], &[&str]); 7] = [
+        (
+            "Obj",
+            "p = { a: kept(), go: () => arrow(), m() { method(); }, get x() { return getter(); }, \
+             set x(v) { setter(); }, [key()]: () => keyed(), ...spread(), deep: { deep: [() => nested()] } };",
+            &["kept", "key", "spread"],
+            &["arrow", "method", "getter", "setter", "keyed", "nested"],
+        ),
+        (
+            "List",
+            "q = [() => element(), beside(), function () { second(); }];",
+            &["beside"],
+            &["element", "second"],
+        ),
+        (
+            "Choice",
+            "t = cond() ? () => then() : function* () { otherwise(); };",
+            &["cond"],
+            &["then", "otherwise"],
+        ),
+        (
+            "Logic",
+            "n = given ?? (() => nullish()); o = given || (() => or()); a = given && (() => and()); \
+             s = (first(), () => last());",
+            &["first"],
+            &["nullish", "or", "and", "last"],
+        ),
+        (
+            "Expr",
+            "e = class { constructor() { made(); } x = field(); m() { inner(); } };",
+            &[],
+            &["made", "field", "inner"],
+        ),
+        (
+            "Named",
+            "c = { constructor() { named(); } };",
+            &[],
+            &["named"],
+        ),
+        // a function that is an argument of a call, or is called on the spot, is left as it was
+        (
+            "Given",
+            "u = use(() => argument()); i = (() => spot())();",
+            &["use", "argument", "spot"],
+            &[],
+        ),
+    ];
+    let mut text = "const given = undefined;\n".to_owned();
+    for (class, field, runs, holds) in classes {
+        for name in runs.iter().chain(holds) {
+            let body = if *name == "use" { "f" } else { "" };
+            text += &format!("export function {name}({body}) {{}}\n");
+        }
+        text += &format!(
+            "export class {class} {{\n  {field}\n}}\nexport function mk{class}() {{ new {class}(); }}\n"
+        );
+    }
+    f.files(&[("a.ts", &text), ("b.js", &text)]);
+    f.files(&[(
+        "c.ts",
+        "import { Obj } from \"./a\";\nexport function call(o: Obj) {\n  o.p.go();\n}\n\
+         export function both() {\n  const made = new Obj();\n  made.p;\n}\n",
+    )]);
+    f.run("index");
+    let routed = |query: &str, expected: bool| {
+        let (_, path) = f.explore(query, "path");
+        let said = if expected {
+            "\nroute 1 of "
+        } else {
+            "\nno linked path from "
+        };
+        assert!(path.contains(said), "{query}: {path}");
+    };
+    for file in ["a.ts", "b.js"] {
+        for (class, _, runs, holds) in classes {
+            for name in runs {
+                routed(&format!("{file}:mk{class} -> {file}:{name}"), true);
+            }
+            for name in holds {
+                routed(&format!("{file}:mk{class} -> {file}:{name}"), false);
+            }
+        }
+        // what is asked from the class has every line it holds
+        routed(&format!("{file}:Obj -> {file}:kept"), true);
+    }
+    routed("a.ts:Obj -> a.ts:arrow", true);
+    routed("c.ts:call -> a.ts:arrow", true);
+    // where one definition makes the class and names the field, the route lists the lines that arrive
+    for (goal, made) in [("kept", true), ("arrow", false)] {
+        let (_, path) = f.explore(&format!("c.ts:both -> a.ts:{goal}"), "path");
+        assert!(path.contains("\nroute 1 of 1, "), "{goal}: {path}");
+        assert!(path.contains("made.p;"), "{goal}: {path}");
+        assert_eq!(path.contains("new Obj()"), made, "{goal}: {path}");
+    }
+}
+
+/// A name that spells `constructor` with escapes is the constructor in JavaScript and TypeScript; `["constructor"]`, a
+/// `static` one and `#constructor` are not.
+#[test]
+fn explore_path_reads_a_constructor_name_written_with_escapes() {
+    let f = Fixture::new();
+    let classes = [
+        (
+            "Unicode",
+            r#""\u0063onstructor"() { unicode(); }"#,
+            "unicode",
+            true,
+        ),
+        ("Hex", r"'\x63onstructor'() { hex(); }", "hex", true),
+        (
+            "Braced",
+            r#""\u{63}onstructor"() { braced(); }"#,
+            "braced",
+            true,
+        ),
+        ("Cut", "\"con\\\nstructor\"() { cut(); }", "cut", true),
+        ("Own", r#""c\onstructor"() { own(); }"#, "own", true),
+        ("Key", r#"["constructor"]() { key(); }"#, "key", false),
+        (
+            "Fixed",
+            r#"static "\u0063onstructor"() { fixed(); }"#,
+            "fixed",
+            false,
+        ),
+        ("Hidden", "#constructor() { hidden(); }", "hidden", false),
+        // only the two quotes around a name are not of it
+        (
+            "Tail",
+            r#""\u0063onstructor'"() { tail(); }"#,
+            "tail",
+            false,
+        ),
+        (
+            "Head",
+            r#"'"\u0063onstructor'() { head(); }"#,
+            "head",
+            false,
+        ),
+        (
+            "Other",
+            r#""\u0064onstructor"() { other(); }"#,
+            "other",
+            false,
+        ),
+    ];
+    let mut text = String::new();
+    for (class, member, called, _) in classes {
+        text += &format!(
+            "export function {called}() {{}}\nexport class {class} {{ {member} }}\n\
+             export function mk{class}() {{ new {class}(); }}\n"
+        );
+    }
+    f.files(&[("a.ts", &text), ("b.js", &text)]);
+    f.run("index");
+    for file in ["a.ts", "b.js"] {
+        for (class, _, called, made) in classes {
+            let query = format!("{file}:mk{class} -> {file}:{called}");
+            let (_, path) = f.explore(&query, "path");
+            let said = if made {
+                "\nroute 1 of "
+            } else {
+                "\nno linked path from "
+            };
+            assert!(path.contains(said), "{query}: {path}");
+        }
+    }
+}
+
 /// Naming a class and making one of it are one way into what is asked about, and only making leads on to what it extends.
 #[test]
 fn explore_path_gives_a_class_named_and_made_one_route() {
@@ -4313,17 +4554,229 @@ fn explore_path_runs_no_function_a_field_only_holds() {
     f.files(&[(
         "a.ts",
         "export function held() {}\nexport function run() {}\n\
-         export class C {\n  arrow = () => held();\n  other = function () { held(); };\n  x = [1].map(() => run());\n}\n\
+         export class C {\n  arrow = () => held();\n  other = function () { held(); };\n  x = [1].map(() => run());\n  \
+         static made = once();\n  static kept = () => stored();\n  get g() { return got(); }\n  m() { method(); }\n}\n\
+         export function once() {}\nexport function stored() {}\nexport function got() {}\nexport function method() {}\n\
          export function mk() { return new C(); }\nexport function use(c: C) { c.arrow(); }\n",
     )]);
     f.run("index");
-    for query in ["mk -> held", "C -> held"] {
-        let (_, path) = f.explore(query, "path");
-        assert!(path.contains("\nno linked path from "), "{query}: {path}");
+    for name in ["held", "once", "stored"] {
+        let (_, path) = f.explore(&format!("mk -> {name}"), "path");
+        assert!(path.contains("\nno linked path from "), "{name}: {path}");
+        // a chain that starts at the class has every line its fields hold, the static ones too
+        let (_, path) = f.explore(&format!("C -> {name}"), "path");
+        assert!(path.contains("\nroute 1 of "), "{name}: {path}");
+    }
+    // a getter and a method are members of their own, not lines of the class
+    for name in ["got", "method"] {
+        let (_, path) = f.explore(&format!("C -> {name}"), "path");
+        assert!(path.contains("\nno linked path from "), "{name}: {path}");
     }
     // what an initializer runs while the object is made is run
     let (_, path) = f.explore("mk -> run", "path");
     assert!(path.contains("\nroute 1 of 1, 2 hops:\n"), "{path}");
+}
+
+/// What stands around a function a field holds runs it no sooner: a type assertion, `satisfies`, `!`, parentheses or a
+/// type written on the field, in any nesting. What is called inside them does run, and so does a call of the field.
+#[test]
+fn explore_path_looks_through_what_stands_around_a_function_a_field_holds() {
+    let f = Fixture::new();
+    let held = [
+        "cast", "angle", "sat", "bang", "paren", "nested", "typed", "keyed",
+    ];
+    let run = ["called", "iife"];
+    let script = ["wrapped", "given", "started"];
+    let lib = |names: &[&str]| -> String {
+        (names.iter())
+            .map(|name| format!("export function {name}() {{}}\n"))
+            .collect()
+    };
+    let typed = lib(&held)
+        + &lib(&run)
+        + "type Fn = () => void;\n\
+         export class C {\n  a = (() => cast()) as Fn;\n  b = <Fn>(() => angle());\n  \
+         c = (() => sat()) satisfies Fn;\n  d = (() => bang())!;\n  e = ((/* why */ () => paren()));\n  \
+         g = <Fn>(((function () { nested(); }) satisfies Fn)!) as Fn;\n  h: Fn = () => typed();\n  \
+         [\"k\"] = (() => keyed()) as Fn;\n  i = (called()) as unknown;\n  j = (() => iife())() as unknown;\n}\n\
+         export function mk() { return new C(); }\nexport function use(c: C) { c.a(); c.h(); }\n";
+    let plain = lib(&script)
+        + "export class D {\n  f = ((() => wrapped()));\n  i = (given());\n  j = ((() => started())());\n}\n\
+         export function mkD() { return new D(); }\n";
+    f.files(&[("a.ts", &typed), ("b.js", &plain)]);
+    f.run("index");
+    for (from, name) in (held.iter())
+        .map(|name| ("mk", *name))
+        .chain([("mkD", "wrapped")])
+    {
+        let (_, path) = f.explore(&format!("{from} -> {name}"), "path");
+        assert!(
+            path.contains("\nno linked path from "),
+            "{from} {name}: {path}"
+        );
+    }
+    // a chain that starts at the class has every line the class holds, those of its function fields among them
+    for (from, name) in (held.iter()).map(|name| ("C", *name)).chain([
+        ("D", "wrapped"),
+        ("mk", "called"),
+        ("mk", "iife"),
+        ("mkD", "given"),
+        ("mkD", "started"),
+        ("use", "cast"),
+        ("use", "typed"),
+    ]) {
+        let (_, path) = f.explore(&format!("{from} -> {name}"), "path");
+        assert!(path.contains("\nroute 1 of "), "{from} {name}: {path}");
+    }
+}
+
+/// Wherever a function stands in the value of a field, building the value does not run it, unless it stands below a
+/// call. An accessor of an object literal runs where the literal is spread or read from on the spot.
+#[test]
+fn explore_path_runs_a_function_in_a_field_value_only_below_a_call() {
+    let f = Fixture::new();
+    // the class, its field, and whether making one of the class reaches `goal` from it
+    let script = [
+        ("Assign", "p = (assigned = () => goal());", false),
+        ("Spread", "p = { ...{ no: () => goal() }, yes: 1 };", false),
+        ("Leading", "p = (() => goal(), 1);", false),
+        ("Unary", "p = !(() => goal());", false),
+        ("Test", "p = (() => goal()) ? 1 : 2;", false),
+        ("Elements", "p = [...[() => goal()], 2];", false),
+        ("Held", "p = { get no() { return goal(); } };", false),
+        ("HeldSet", "p = [{ set no(v) { goal(); } }];", false),
+        ("Called", "p = [goal(), () => 1];", true),
+        ("Optional", "p = given?.(() => goal());", true),
+        ("Tagged", "p = tag`${() => goal()}`;", true),
+    ];
+    // of TypeScript only: JavaScript gives a method of such a literal the class for its parent and the field no lines
+    let accessors = [
+        (
+            "Spreads",
+            "p = { ...{ get spread() { return goal(); } } };",
+            true,
+        ),
+        ("Read", "p = { get read() { return goal(); } }.read;", true),
+        (
+            "Indexed",
+            "p = ({ get indexed() { return goal(); } })['indexed'];",
+            true,
+        ),
+        // a computed name on either side may be the one
+        (
+            "Computed",
+            "p = ({ get [key]() { return goal(); } }).named;",
+            true,
+        ),
+        (
+            "Keyed",
+            "p = ({ get keyed() { return goal(); } })[key];",
+            true,
+        ),
+        (
+            "Compound",
+            "p = (({ get sum() { return goal(); }, set sum(n) {} }).sum += 1);",
+            true,
+        ),
+        (
+            "Unread",
+            "p = ({ get chosen() { return 1; }, get passed() { return goal(); } }).chosen;",
+            false,
+        ),
+        // by a string: a property reference of the name would be a link of its own to the accessor
+        (
+            "ReadSet",
+            "p = ({ set only(n) { goal(); } })['only'];",
+            false,
+        ),
+        (
+            "SpreadSet",
+            "p = { ...{ set spreadSet(n) { goal(); } } };",
+            false,
+        ),
+        (
+            "Written",
+            "p = (({ get sent() { return goal(); }, set sent(n) {} })['sent'] = 1);",
+            false,
+        ),
+        (
+            "Listed",
+            "p = [...{ get listed() { return goal(); } }];",
+            false,
+        ),
+        // a name that is not written plainly may be any: nothing is spelled alike for it
+        (
+            "Numbered",
+            "p = ({ get 1() { return goal(); } })[1.0];",
+            true,
+        ),
+        (
+            "Escaped",
+            "p = ({ get 'match\\tkey'() { return goal(); } })['match\\u0009key'];",
+            true,
+        ),
+        // the parentheses around the target of a write read nothing either
+        (
+            "Wrapped",
+            "p = ((({ get held() { return goal(); }, set held(v) {} })['held']) = 1);",
+            false,
+        ),
+        // a quote at one end of a name is part of it
+        (
+            "Quoted",
+            "p = ({ get \"apostrophe'\"() { return goal(); } }).apostrophe;",
+            false,
+        ),
+    ];
+    let typed: Vec<_> = script.iter().chain(&accessors).copied().collect();
+    let markup = [
+        (
+            "Handler",
+            "node = <button onClick={() => goal()} />;",
+            false,
+        ),
+        ("Child", "node = <div>{() => goal()}</div>;", false),
+        ("Attribute", "node = <button value={goal()} />;", true),
+    ];
+    let text = |classes: &[(&str, &str, bool)]| -> String {
+        let mut text =
+            "export function goal() {}\nlet assigned;\nfunction tag(s, f) {}\n".to_owned();
+        for (class, field, _) in classes {
+            text += &format!(
+                "export class {class} {{ {field} }}\nexport function mk{class}() {{ new {class}(); }}\n"
+            );
+        }
+        text
+    };
+    let (code, plain, page) = (text(&typed), text(&script), text(&markup));
+    f.files(&[
+        ("a.ts", &code),
+        ("b.js", &plain),
+        ("c.tsx", &page),
+        ("d.jsx", &page),
+    ]);
+    f.run("index");
+    let asked = [
+        ("a.ts", &typed[..]),
+        ("b.js", &script[..]),
+        ("c.tsx", &markup[..]),
+        ("d.jsx", &markup[..]),
+    ];
+    for (file, classes) in asked {
+        for &(class, _, runs) in classes {
+            let query = format!("{file}:mk{class} -> {file}:goal");
+            let (_, path) = f.explore(&query, "path");
+            let said = if runs {
+                "\nroute 1 of "
+            } else {
+                "\nno linked path from "
+            };
+            assert!(path.contains(said), "{query}: {path}");
+        }
+    }
+    // what no making runs is a line of the class all the same
+    let (_, path) = f.explore("a.ts:Assign -> a.ts:goal", "path");
+    assert!(path.contains("\nroute 1 of "), "{path}");
 }
 
 /// An indirect user is no surer than the weakest link between it and what is asked about.
@@ -4755,7 +5208,9 @@ fn explore_is_stale_where_it_says_that_a_file_is_not_as_indexed() {
 #[test]
 fn explore_says_changed_of_the_lines_of_a_file_that_is_past_the_cap_no_longer() {
     let f = Fixture::new();
-    let filler = "// filler filler filler filler filler\n".repeat(120_000);
+    // a small cap, so that the file past it is parsed far inside the parse limit on a loaded machine too
+    f.settings(r#"{"graph":{"inputs":{"max_file_bytes":1024}}}"#);
+    let filler = "// filler filler filler filler filler\n".repeat(100);
     let import = "import { goal } from \"./a\";\n";
     f.files(&[
         ("a.ts", "export function goal() {}\n"),

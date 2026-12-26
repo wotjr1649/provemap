@@ -2,6 +2,10 @@
 //! something without a stored reference is.
 
 use crate::index::parse;
+use regex::{Captures, Regex};
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::sync::LazyLock;
 
 /// Byte ranges by class, in the order the parse met them.
 #[derive(Debug, Default)]
@@ -16,6 +20,12 @@ pub(super) struct Lex {
     /// Of the classes of JavaScript and TypeScript: what runs when one is defined, or is held until it is called, and so
     /// not by making one. Ranges can lie inside one another.
     pub apart: Vec<(usize, usize)>,
+    /// Where the names start of the members that making one of the class runs nothing of: a field whose whole value is a
+    /// function, and a method of what a field holds.
+    pub holders: HashSet<usize>,
+    /// The functions an instance field holds, as its value, as a part of it or as a member of what it builds. Making one
+    /// of the class builds the value and runs none of these.
+    pub held: Vec<(usize, usize)>,
     /// Decorators, which run when what they stand at is defined and never when it is used.
     pub decorators: Vec<(usize, usize)>,
     /// The `extends` clauses of classes.
@@ -48,6 +58,173 @@ pub(super) fn grammar(language: &str) -> Option<tree_sitter::Language> {
 
 fn in_class(member: tree_sitter::Node) -> bool {
     member.parent().is_some_and(|p| p.kind() == "class_body")
+}
+
+/// `written` without the pair of quotes around it, where it has one: a quote at one end only is part of the name.
+fn unquoted(written: &str) -> &str {
+    let quoted = |quote| written.strip_prefix(quote)?.strip_suffix(quote);
+    quoted('"').or_else(|| quoted('\'')).unwrap_or(written)
+}
+
+/// What the name of a member spells, bare or in quotes, with its escapes read: the constructor is one however it is
+/// written. An escape that spells no letter is left as it is.
+fn spelled(written: &str) -> Cow<'_, str> {
+    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
+        let escape = r"\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r\n|[\r\n\u{2028}\u{2029}])|([^bfnrtvux0-9]))";
+        Regex::new(escape).unwrap()
+    });
+    ESCAPE.replace_all(unquoted(written), |found: &Captures| {
+        match (found.get(1).or(found.get(2)).or(found.get(3)), found.get(5)) {
+            (Some(hex), _) => u32::from_str_radix(hex.as_str(), 16)
+                .ok()
+                .and_then(char::from_u32)
+                .map_or_else(|| found[0].to_owned(), String::from),
+            (None, Some(itself)) => itself.as_str().to_owned(),
+            // the string goes on in the next line
+            (None, None) => String::new(),
+        }
+    })
+}
+
+/// What stands inside parentheses, a type assertion, `satisfies` and `!`, in any nesting: none of them runs it.
+fn bare(mut node: tree_sitter::Node) -> tree_sitter::Node {
+    loop {
+        let mut cursor = node.walk();
+        let mut parts = node.named_children(&mut cursor).filter(|c| !c.is_extra());
+        let inner = match node.kind() {
+            // `<T>x`: the type comes first
+            "type_assertion" => parts.last(),
+            "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression" => parts.next(),
+            _ => None,
+        };
+        let Some(inner) = inner else {
+            return node;
+        };
+        node = inner;
+    }
+}
+
+fn is_function(node: tree_sitter::Node) -> bool {
+    matches!(
+        node.kind(),
+        "arrow_function" | "function_expression" | "generator_function"
+    )
+}
+
+/// The functions building `value` does not run: every one written in it, whatever form it stands in, but for those
+/// below a call, `new` or a template tag, which may run what it calls or is given. A getter of an object literal runs
+/// where the literal is spread or read from by its name on the spot.
+fn hold(value: tree_sitter::Node, text: &str, lex: &mut Lex) {
+    let mut todo = vec![value];
+    while let Some(node) = todo.pop() {
+        if is_function(node) {
+            lex.held.push((node.start_byte(), node.end_byte()));
+            continue;
+        }
+        // from its parameters on: a computed name before them runs when the value is built
+        let method = |lex: &mut Lex, member: tree_sitter::Node| {
+            let from = member.child_by_field_name("parameters").unwrap_or(member);
+            lex.held.push((from.start_byte(), member.end_byte()));
+            if let Some(name) = member.child_by_field_name("name") {
+                lex.holders.insert(name.start_byte());
+            }
+        };
+        match node.kind() {
+            "call_expression" | "new_expression" => continue,
+            "method_definition" if !run_on_the_spot(node, text) => {
+                method(lex, node);
+                continue;
+            }
+            // a class that is only built: its methods and instance fields wait for one of it, its static parts run
+            "class" => {
+                let Some(body) = node.child_by_field_name("body") else {
+                    continue;
+                };
+                for member in body.named_children(&mut body.walk()) {
+                    if member.kind() == "method_definition" {
+                        method(lex, member);
+                    } else if let Some(value) = member.child_by_field_name("value") {
+                        let fixed = member
+                            .children(&mut member.walk())
+                            .any(|c| c.kind() == "static");
+                        if fixed {
+                            todo.push(value);
+                        } else {
+                            lex.held.push((value.start_byte(), value.end_byte()));
+                        }
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        todo.extend(node.named_children(&mut node.walk()));
+    }
+}
+
+/// Whether `node` only stands around an expression.
+fn wraps(node: tree_sitter::Node) -> bool {
+    matches!(
+        node.kind(),
+        "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression"
+            | "type_assertion"
+    )
+}
+
+/// Whether `member` is a getter of an object literal that runs where the literal is written: the literal is spread
+/// into another, or a property of the getter's name is read from it there. A name that is not written plainly may be
+/// any.
+fn run_on_the_spot(member: tree_sitter::Node, text: &str) -> bool {
+    if !member
+        .children(&mut member.walk())
+        .any(|c| c.kind() == "get")
+    {
+        return false;
+    }
+    // only a plain identifier and a string without an escape are compared: anything else may spell any name
+    let name = |n: Option<tree_sitter::Node>| {
+        n.filter(|n| matches!(n.kind(), "property_identifier" | "string"))
+            .map(|n| &text[n.byte_range()])
+            .filter(|written| !written.contains('\\'))
+            .map(unquoted)
+    };
+    let Some(mut node) = member.parent() else {
+        return false;
+    };
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            _ if wraps(parent) => node = parent,
+            // into an array it is iterated, which calls no getter
+            "spread_element" => return parent.parent().is_some_and(|p| p.kind() == "object"),
+            "member_expression" | "subscript_expression"
+                if parent.child_by_field_name("object") == Some(node) =>
+            {
+                let own = name(member.child_by_field_name("name"));
+                let read = name(
+                    (parent.child_by_field_name("property"))
+                        .or_else(|| parent.child_by_field_name("index")),
+                );
+                // `x.a = 1` reads nothing, nor does `(x.a) = 1`
+                let mut target = parent;
+                while let Some(around) = target.parent().filter(|&p| wraps(p)) {
+                    target = around;
+                }
+                let written = target.parent().is_some_and(|p| {
+                    p.kind() == "assignment_expression"
+                        && p.child_by_field_name("left") == Some(target)
+                });
+                return !written && (own.is_none() || read.is_none() || own == read);
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// The classes of `text`. A file that does not parse in time is unparsed as a whole.
@@ -123,24 +300,28 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
                     .any(|c| c.kind() == "static");
                 // nothing of a method but the constructor, and nothing of a function that a field only holds, runs by
                 // making one: parameters and their defaults run when it is called
-                let part = if kind == "method_definition" {
+                if kind == "method_definition" {
                     let name = node.child_by_field_name("name");
                     let made = !fixed
-                        && name.is_some_and(|n| {
-                            text[n.byte_range()].trim_matches(['"', '\'']) == "constructor"
-                        });
-                    (!made).then_some(node)
-                } else {
-                    node.child_by_field_name("value").filter(|v| {
-                        fixed
-                            || matches!(
-                                v.kind(),
-                                "arrow_function" | "function_expression" | "generator_function"
-                            )
-                    })
-                };
-                lex.apart
-                    .extend(part.map(|p| (p.start_byte(), p.end_byte())));
+                        && name.is_some_and(|n| spelled(&text[n.byte_range()]) == "constructor");
+                    if !made {
+                        lex.apart.push(range);
+                    }
+                } else if let Some(value) = node.child_by_field_name("value") {
+                    let function = is_function(bare(value));
+                    let held = lex.held.len();
+                    if !fixed {
+                        hold(value, text, &mut lex);
+                        if function && let Some(name) = node.child_by_field_name("name") {
+                            lex.holders.insert(name.start_byte());
+                        }
+                    }
+                    if fixed || function {
+                        lex.apart.push((value.start_byte(), value.end_byte()));
+                    } else {
+                        lex.apart.extend_from_slice(&lex.held[held..]);
+                    }
+                }
             }
             "ERROR" => lex.errors.push(range),
             _ => {}

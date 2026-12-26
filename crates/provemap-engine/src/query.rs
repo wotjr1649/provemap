@@ -723,7 +723,8 @@ fn without_local_edges() -> String {
 }
 
 fn edge_rows(c: &Connection, sql: &str, p: Vec<Sql>) -> Result<Vec<EdgeRow>> {
-    Ok(c.prepare(sql)?
+    // cached: a walk asks for the edges of thousands of definitions with one statement
+    Ok(c.prepare_cached(sql)?
         .query_map(params_from_iter(p), |r| {
             Ok(EdgeRow {
                 path: r.get(0)?,

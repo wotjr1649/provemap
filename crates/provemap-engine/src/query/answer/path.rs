@@ -9,6 +9,7 @@ use super::source::{Files, Warnings};
 use super::subject::Subject;
 use super::text::{left_open, taken_apart};
 use super::*;
+use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 
 /// Routes printed, and routes counted before the search stops.
@@ -30,8 +31,17 @@ struct Link {
     to: At,
 }
 
-/// A definition of the walk; with `true`, what a class extends, which only making one of it runs.
-type At = (Key, bool);
+/// A definition of the walk, and which of it runs.
+type At = (Key, Part);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Part {
+    Whole,
+    /// What a class extends, which only making one of it runs.
+    Heritage,
+    /// A field of a class that is made: its value is built, and no function the value holds runs.
+    Made,
+}
 
 struct Open {
     path: String,
@@ -47,6 +57,55 @@ struct Open {
 #[derive(Default)]
 struct Node {
     links: Vec<Link>,
+}
+
+/// What a walk asks of the graph once for a whole answer.
+#[derive(Default)]
+struct Known {
+    owners: Owners,
+    /// Of a definition a call leads to: whether it is a local, and why what a use of it runs is not all in its text.
+    local: HashMap<Key, bool>,
+    short: HashMap<(Key, bool), Option<&'static str>>,
+    /// Whether a symbol of a name is one of a kind: the same few names are asked about at thousands of sites.
+    has: HashMap<(String, &'static str), bool>,
+    /// Whether open ends are still wanted: none is once a chain has reached B, and finding them reads much.
+    listing: bool,
+}
+
+impl Known {
+    fn is_local(&mut self, c: &Connection, key: &Key) -> Result<bool> {
+        if let Some(&local) = self.local.get(key) {
+            return Ok(local);
+        }
+        let local = is_local(c, key)?;
+        self.local.insert(key.clone(), local);
+        Ok(local)
+    }
+
+    fn short(&mut self, files: &mut Files, to: &Key, call: bool) -> Result<Option<&'static str>> {
+        let asked = (to.clone(), call);
+        if let Some(&short) = self.short.get(&asked) {
+            return Ok(short);
+        }
+        // an import, or a constant taken apart of one, is walked no further, so what it stands for is open
+        let short = if is_binding(&to.kind) || taken_apart(files, to)? {
+            Some("import not proven")
+        } else {
+            beyond(files.c, to, call)?
+        };
+        self.short.insert(asked, short);
+        Ok(short)
+    }
+
+    fn has(&mut self, c: &Connection, name: &str, which: &'static str) -> Result<bool> {
+        let asked = (name.to_owned(), which);
+        if let Some(&has) = self.has.get(&asked) {
+            return Ok(has);
+        }
+        let has = has(c, name, which)?;
+        self.has.insert(asked, has);
+        Ok(has)
+    }
 }
 
 pub(super) enum Found {
@@ -68,13 +127,13 @@ pub(super) fn find(
 ) -> Result<Found> {
     let goals: HashSet<Key> = to.targets().into_iter().map(|t| t.0.clone()).collect();
     let mut starts: Vec<At> = (from.targets().into_iter())
-        .map(|t| (t.0.clone(), false))
+        .map(|t| (t.0.clone(), Part::Whole))
         .collect();
     let mut nodes: HashMap<At, Node> = HashMap::new();
     let mut open = vec![];
     let sought: HashSet<&str> = to.defs.iter().map(|d| d.name.as_str()).collect();
     let inside = inside(files)?;
-    let mut owners = Owners::default();
+    let mut known = Known::default();
     let asked = starts.len();
     for (start, _) in starts.clone() {
         // what is asked from may itself run what is not in its text
@@ -87,15 +146,17 @@ pub(super) fn find(
                 names_goal: false,
             });
         }
-        // a class that is asked from is asked what making one of it runs
+        // a class that is asked from is asked what making one of it runs, and has every line it holds
         if start.kind == "class" {
-            starts.extend(constructed(files, &start)?.into_iter().map(|k| (k, false)));
-            starts.push((start, true));
+            starts.extend(
+                (constructed(files, &start, true)?.into_iter()).map(|(k, _)| (k, Part::Whole)),
+            );
+            starts.push((start, Part::Heritage));
         }
     }
     // what a class that is asked from runs of its own is reached without a call: a route of no hop to each
     let held: BTreeSet<Key> = (starts[asked..].iter())
-        .filter(|(key, heritage)| !heritage && goals.contains(key))
+        .filter(|(key, part)| *part != Part::Heritage && goals.contains(key))
         .map(|(key, _)| key.clone())
         .collect();
     let mut frontier = starts.clone();
@@ -106,7 +167,8 @@ pub(super) fn find(
     while !frontier.is_empty() && shortest.is_none_or(|s| hops < s + LONGER) {
         let mut next = vec![];
         for at in frontier {
-            let (links, ends) = out_of(files, &mut owners, &at, hops, &sought, &inside, warnings)?;
+            known.listing = shortest.is_none();
+            let (links, ends) = out_of(files, &mut known, &at, hops, &sought, &inside, warnings)?;
             open.extend(ends);
             for link in &links {
                 if goals.contains(&link.to.0) {
@@ -125,18 +187,17 @@ pub(super) fn find(
         let goal = to.defs.first().map_or("", |d| d.key.path.as_str());
         return ends(files, open, goal, warnings);
     };
-    let (mut routes, stopped) = routes(&nodes, &starts, &goals, shortest + LONGER);
     // where the walk stopped, at enough routes or at its bound, there may be others
-    let more = stopped || routes.len() >= COUNTED;
+    let (mut routes, more) = routes(&nodes, &starts, &goals, shortest + LONGER);
     // proven routes first, then short ones, then by where they start
     routes.sort_by_cached_key(|r| {
         let unproven = r
             .iter()
-            .filter(|(_, links)| links.iter().all(|l| !l.proven))
+            .filter(|(_, links, _)| links.iter().all(|l| !l.proven))
             .count();
         let at: Vec<(&str, i64)> = r
             .iter()
-            .map(|(_, links)| (links[0].path.as_str(), links[0].start))
+            .map(|(_, links, _)| (links[0].path.as_str(), links[0].start))
             .collect();
         (unproven, r.len(), at)
     });
@@ -149,7 +210,7 @@ pub(super) fn find(
     }
     for route in routes.into_iter().take(SHOWN - shown.len()) {
         let mut rows = vec![];
-        for (target, links) in &route {
+        for (target, links, _) in &route {
             rows.extend(hop(files, target, links, warnings)?);
         }
         shown.push((route.len(), String::new(), rows));
@@ -173,14 +234,15 @@ const HOLDERS: [&str; 9] = [
 /// The links and open calls of one definition; of a function, those of the functions written inside it included.
 fn out_of(
     files: &mut Files,
-    owners: &mut Owners,
-    (key, heritage): &At,
+    known: &mut Known,
+    (key, part): &At,
     hops: usize,
     sought: &HashSet<&str>,
     inside: &HashSet<String>,
     warnings: &mut Warnings,
 ) -> Result<(Vec<Link>, Vec<Open>)> {
     let c = files.c;
+    let heritage = *part == Part::Heritage;
     let (mut links, mut open) = (vec![], vec![]);
     let doc = match files.load(&key.path)? {
         Ok(doc) if !doc.changed => doc,
@@ -204,10 +266,11 @@ fn out_of(
         }
     };
     let edges = if HOLDERS.contains(&key.kind.as_str()) {
-        owned(c, owners, key)?
+        owned(c, &mut known.owners, key)?
     } else {
         super::uses::within(c, key)?
     };
+    let (mut targets_at, mut names_at) = read_sites(c, &edges)?;
     let language = &doc.info.language;
     let script = matches!(language.as_str(), "typescript" | "javascript");
     // what defining a class or a field of TypeScript or JavaScript ran, a chain that comes to it does not run; one that
@@ -222,13 +285,14 @@ fn out_of(
         let own = |r: &&(usize, usize)| offset(start) <= r.0 && r.1 <= offset(end);
         let lex = files.lex(&doc);
         if hops > 0 {
-            let unrun = match key.kind.as_str() {
-                "class" => &lex.apart,
-                _ => &lex.decorators,
+            let (unrun, held): (_, &[_]) = match (key.kind.as_str(), part) {
+                ("class", _) => (&lex.apart, &[]),
+                (_, Part::Made) => (&lex.decorators, &lex.held),
+                _ => (&lex.decorators, &[]),
             };
-            apart = unrun.iter().filter(own).collect();
+            apart = unrun.iter().chain(held).filter(own).collect();
         }
-        if *heritage && unbased {
+        if heritage && unbased {
             base = lex.bases.iter().filter(own).collect();
         }
     }
@@ -236,7 +300,7 @@ fn out_of(
     for edge in edges {
         // making one of a class makes what it extends, by the line that says so
         let extends = edge.kind == "extends";
-        if extends != *heritage {
+        if extends != heritage {
             // a base that a call or a value gives is linked to nothing: what making one runs of it is not known
             if matches!(edge.kind.as_str(), "calls" | "references")
                 && within(&base, offset(edge.start))
@@ -275,14 +339,21 @@ fn out_of(
         let call = extends
             || written
             || matches!(edge.kind.as_str(), "calls" | "proc_call" | "function_call");
-        let targets = edge_targets(c, &edge)?;
-        let (name, qualifier) = site(c, &edge)?;
+        let at = (edge.start, edge.end, edge.site_kind.clone());
+        let targets = targets_at.remove(&at).unwrap_or_default();
+        // what is linked to nothing is an open end or nothing
+        if targets.is_empty() && !known.listing {
+            continue;
+        }
+        let (name, qualifier) = names_at
+            .remove(&at)
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         let names_goal = sought.contains(name.as_str());
         if targets.is_empty() {
             // a macro of the repository that no rule reaches, written `name!`
             let invoked = !call
                 && written_after(files, &edge.path, edge.end, &["!"])?
-                && has(c, &name, "kind = 'macro' OR attributes LIKE '%proc_macro%'")?;
+                && known.has(c, &name, "kind = 'macro' OR attributes LIKE '%proc_macro%'")?;
             let open_end = invoked
                 || match edge.reason.as_deref() {
                     // what leaves the repository does not lead to B
@@ -291,7 +362,7 @@ fn out_of(
                     // function of it, is not
                     Some("external") => {
                         let path = qualifier.unwrap_or_default();
-                        (call || has(c, &name, "kind IN ('fn', 'function', 'method')")?)
+                        (call || known.has(c, &name, "kind IN ('fn', 'function', 'method')")?)
                             && stays(c, &edge.path, &path, &name, inside)?
                     }
                     // among the tokens of a macro a name is stored as a reference, whatever it does there
@@ -318,7 +389,7 @@ fn out_of(
         }
         let mut local = true;
         for to in &targets {
-            local &= is_local(c, to)?;
+            local &= known.is_local(c, to)?;
         }
         // a parameter or a variable that is called, or extended, holds what was put in it
         if local && (extends || matches!(edge.kind.as_str(), "calls" | "function_call")) {
@@ -331,19 +402,18 @@ fn out_of(
             });
             continue;
         }
-        // A link that may miss what it does not name is followed and is an open end too. An import, or a constant taken
-        // apart of one, is walked no further, so what it stands for is open as well.
-        let mut unsure = if edge.status != "resolved" {
+        // A link that may miss what it does not name is followed and is an open end too, as is one to what does not hold
+        // all it runs.
+        let mut unsure = if edge.status != "resolved" && known.listing {
             left_open(language, edge.reason.as_deref(), &targets)
         } else {
             None
         };
-        for to in &targets {
-            if unsure.is_none() && (is_binding(&to.kind) || taken_apart(files, to)?) {
-                unsure = Some("import not proven");
-            }
-            if unsure.is_none() {
-                unsure = beyond(c, to, call)?;
+        if known.listing {
+            for to in &targets {
+                if unsure.is_none() {
+                    unsure = known.short(files, to, call)?;
+                }
             }
         }
         let mut targets = targets;
@@ -356,15 +426,16 @@ fn out_of(
             }
         }
         // making one of a class runs more than the class holds itself
-        if call {
-            for i in 0..targets.len() {
-                if targets[i].kind == "class" {
-                    let class = targets[i].clone();
-                    targets.extend(constructed(files, &class)?);
-                }
+        let mut reached: Vec<At> = vec![];
+        for to in targets {
+            if call && to.kind == "class" {
+                reached.extend(constructed(files, &to, false)?);
             }
+            reached.push((to, Part::Whole));
         }
-        if let Some(reason) = unsure {
+        if let Some(reason) = unsure
+            && known.listing
+        {
             open.push(Open {
                 path: edge.path.clone(),
                 start: Some(edge.start),
@@ -373,19 +444,19 @@ fn out_of(
                 names_goal,
             });
         }
-        for to in targets {
+        for (to, part) in reached {
             // a definition that calls itself is a way to itself
-            if !is_local(c, &to)? {
+            if !known.is_local(c, &to)? {
                 // what a class extends is a way on of its own, which only the lines that make one lead to
                 let made = call && to.kind == "class";
-                for heritage in [false].into_iter().chain(made.then_some(true)) {
+                for part in [part].into_iter().chain(made.then_some(Part::Heritage)) {
                     links.push(Link {
                         path: edge.path.clone(),
                         start: edge.start,
                         name: name.clone(),
                         proven: edge.status == "resolved",
                         decider: edge.decider.clone(),
-                        to: (to.clone(), heritage),
+                        to: (to.clone(), part),
                     });
                 }
             }
@@ -574,32 +645,56 @@ fn owned(c: &Connection, owners: &mut Owners, key: &Key) -> Result<Vec<EdgeRow>>
 }
 
 /// What runs when one of `class` is made, besides what it holds itself: its constructor and the initializers of its
-/// fields. What it extends is a step of the walk, not part of this.
-fn constructed(files: &mut Files, class: &Key) -> Result<Vec<Key>> {
+/// fields, those whose value holds functions as `Made`. What it extends is a step of the walk, not part of this.
+fn constructed(files: &mut Files, class: &Key, asked: bool) -> Result<Vec<At>> {
     // Of a file that is not as it was indexed nothing is read: what the graph has the class hold may be gone. The walk
     // comes to the class itself, and says that it is open.
     if !files.load(&class.path)?.is_ok_and(|doc| !doc.changed) {
         return Ok(vec![]);
     }
-    type Member = (String, String, i64, i64, i64);
-    // a `property` with an arity is a getter or a setter, and a `plain_fn` one a function the object only holds:
-    // making one runs neither
+    type Member = (String, String, i64, i64, i64, i64);
+    // a `property` with an arity is a getter or a setter, a member of its own as a method is, and a `plain_fn` one a
+    // function the object only holds: making one runs neither
     let held: Vec<Member> = files
         .c
         .prepare_cached(
-            "SELECT kind, qualified_name, ordinal, item_start, name_start FROM symbols
+            "SELECT kind, qualified_name, ordinal, item_start, name_start, item_end FROM symbols
              WHERE path = ?1 AND parent_kind = 'class' AND parent_qualified_name = ?2
-                 AND (kind = 'property' AND attributes NOT LIKE '%\"arity:%' AND attributes NOT LIKE '%\"plain_fn\"%'
+                 AND (kind = 'property' AND attributes NOT LIKE '%\"arity:%'
+                         AND (?3 OR attributes NOT LIKE '%\"plain_fn\"%')
                      OR name = 'constructor' AND language NOT IN ('java', 'python')
                      OR name IN ('__init__', '__new__') AND language = 'python')
              ORDER BY item_start",
         )?
-        .query_map(params![class.path, class.qualified_name], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        .query_map(params![class.path, class.qualified_name, asked], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let mut members = vec![];
-    for (kind, qualified_name, ordinal, start, name) in held {
+    for (kind, qualified_name, ordinal, start, name, end) in held {
+        let mut part = Part::Whole;
+        if let Ok(doc) = files.load(&class.path)?
+            && matches!(doc.info.language.as_str(), "typescript" | "javascript")
+        {
+            let lex = files.lex(&doc);
+            // a function that is wrapped, or stands under a written type, is held all the same, and is no `plain_fn`;
+            // JavaScript gives a method of an object in a field the class for its parent. A chain asked from the class
+            // has these lines all the same: only making one runs nothing of them.
+            if !asked && lex.holders.contains(&offset(name)) {
+                continue;
+            }
+            let within = |r: &(usize, usize)| offset(start) <= r.0 && r.1 <= offset(end);
+            if kind == "property" && lex.held.iter().any(within) {
+                part = Part::Made;
+            }
+        }
         // a `static` field is set when the class is defined, not when one is made, and a `static` method is no
         // constructor
         let once = files.load(&class.path)?.is_ok_and(|doc| {
@@ -617,33 +712,66 @@ fn constructed(files: &mut Files, class: &Key) -> Result<Vec<Key>> {
                 })
             }
         });
-        if !once {
-            members.push(Key {
+        // a chain asked from the class has the lines of every field, a `static` one too
+        if !once || asked && kind == "property" {
+            let key = Key {
                 path: class.path.clone(),
                 kind,
                 qualified_name,
                 ordinal,
-            });
+            };
+            members.push((key, part));
         }
     }
     Ok(members)
 }
 
-/// The name of the site of an edge, and the path written before it.
-fn site(c: &Connection, edge: &EdgeRow) -> Result<(String, Option<String>)> {
-    Ok(c.prepare_cached(
-        "SELECT name, qualifier FROM sites WHERE path = ?1 AND start = ?2 AND end = ?3 AND kind = ?4",
-    )?
-    .query_row(
-        params![edge.path, edge.start, edge.end, edge.site_kind],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?)
+/// Where a site is in its file.
+type Site = (i64, i64, String);
+type Targets = HashMap<Site, Vec<Key>>;
+/// The name of a site, and the path written before it.
+type Names = HashMap<Site, (String, Option<String>)>;
+
+/// The targets and the names of the sites of `edges`, which are of one file and in site order: two reads for them all,
+/// not two for each.
+fn read_sites(c: &Connection, edges: &[EdgeRow]) -> Result<(Targets, Names)> {
+    let (mut targets, mut names) = (Targets::new(), Names::new());
+    let Some((first, last)) = edges.first().zip(edges.last()) else {
+        return Ok((targets, names));
+    };
+    let mut statement = c.prepare_cached(
+        "SELECT site_start, site_end, site_kind, path, kind, qualified_name, ordinal FROM edge_targets
+         WHERE site_path = ?1 AND site_start >= ?2 AND site_start <= ?3
+         ORDER BY site_start, site_end, site_kind, path, kind, qualified_name, ordinal",
+    )?;
+    let mut rows = statement.query(params![first.path, first.start, last.start])?;
+    while let Some(r) = rows.next()? {
+        let to = Key {
+            path: r.get(3)?,
+            kind: r.get(4)?,
+            qualified_name: r.get(5)?,
+            ordinal: r.get(6)?,
+        };
+        targets
+            .entry((r.get(0)?, r.get(1)?, r.get(2)?))
+            .or_default()
+            .push(to);
+    }
+    let mut statement = c.prepare_cached(
+        "SELECT start, end, kind, name, qualifier FROM sites WHERE path = ?1 AND start >= ?2 AND start <= ?3",
+    )?;
+    let mut rows = statement.query(params![first.path, first.start, last.start])?;
+    while let Some(r) = rows.next()? {
+        names.insert((r.get(0)?, r.get(1)?, r.get(2)?), (r.get(3)?, r.get(4)?));
+    }
+    Ok((targets, names))
 }
 
-/// A route: each hop's target and the sites that link to it from the definition before.
-type Route<'a> = Vec<(&'a Key, Vec<&'a Link>)>;
+/// A route: each hop's target, the sites that link to it from the definition before, and which of the target runs.
+type Route<'a> = Vec<(&'a Key, Vec<&'a Link>, &'a Part)>;
 
-/// The simple routes from a start to a goal of at most `longest` hops, and whether the walk stopped at its step limit.
+/// The simple routes from a start to a goal of at most `longest` hops, and whether the walk stopped before all of
+/// them.
 fn routes<'a>(
     nodes: &'a HashMap<At, Node>,
     starts: &'a [At],
@@ -676,16 +804,42 @@ fn routes<'a>(
         goals,
         left,
         on: HashSet::new(),
+        start: &starts[0],
         route: vec![],
         found: vec![],
         steps: 0,
     };
     for start in starts {
+        walk.start = start;
         walk.on.insert(&start.0);
         walk.from(start, longest);
         walk.on.remove(&start.0);
     }
-    (walk.found, walk.steps > STEPS)
+    // the walk stopped at enough routes, or at its bound of steps
+    let stopped = walk.found.len() >= COUNTED || walk.steps > STEPS;
+    // A definition reached both as it is and as made is one step: a route found both ways is one route, with the lines
+    // of each way that does arrive.
+    let mut merged: Vec<Route> = vec![];
+    let mut seen: HashMap<Vec<(&Key, bool)>, usize> = HashMap::new();
+    for (start, route) in walk.found {
+        let steps = std::iter::once(&start.0)
+            .chain(route.iter().map(|step| step.0))
+            .zip(std::iter::once(&start.1).chain(route.iter().map(|step| step.2)))
+            .map(|(key, part)| (key, *part == Part::Heritage))
+            .collect();
+        match seen.entry(steps) {
+            Entry::Occupied(at) => {
+                for (into, step) in merged[*at.get()].iter_mut().zip(route) {
+                    into.1.extend(step.1);
+                }
+            }
+            Entry::Vacant(free) => {
+                free.insert(merged.len());
+                merged.push(route);
+            }
+        }
+    }
+    (merged, stopped)
 }
 
 struct Walk<'a, 'g> {
@@ -693,8 +847,9 @@ struct Walk<'a, 'g> {
     goals: &'g HashSet<Key>,
     left: HashMap<&'a At, usize>,
     on: HashSet<&'a Key>,
+    start: &'a At,
     route: Route<'a>,
-    found: Vec<Route<'a>>,
+    found: Vec<(&'a At, Route<'a>)>,
     steps: usize,
 }
 
@@ -708,9 +863,9 @@ impl<'a> Walk<'a, '_> {
             next.entry(&link.to).or_default().push(link);
         }
         for (at, links) in next {
-            let (to, heritage) = at;
+            let (to, part) = at;
             // a goal is reached once, not again for what it extends
-            if *heritage && self.goals.contains(to) {
+            if *part == Part::Heritage && self.goals.contains(to) {
                 continue;
             }
             self.steps += 1;
@@ -722,12 +877,12 @@ impl<'a> Walk<'a, '_> {
                 continue;
             }
             if self.goals.contains(to) {
-                self.route.push((to, links));
-                self.found.push(self.route.clone());
+                self.route.push((to, links, part));
+                self.found.push((self.start, self.route.clone()));
                 self.route.pop();
             } else if hops > 1 && self.left.get(at).is_some_and(|&d| d < hops) {
                 self.on.insert(to);
-                self.route.push((to, links));
+                self.route.push((to, links, part));
                 self.from(at, hops - 1);
                 self.route.pop();
                 self.on.remove(to);

@@ -117,7 +117,9 @@ pub(super) fn within(c: &Connection, key: &Key) -> Result<Vec<EdgeRow>> {
     edge_rows(
         c,
         &format!(
-            "SELECT {EDGE_COLS} FROM edges e WHERE e.site_path = ?1 AND e.site_start >= ?2 AND e.site_end <= ?3 {BY_SITE}"
+            // the bound on the start ends the scan of the key at the definition, not at the end of its file
+            "SELECT {EDGE_COLS} FROM edges e
+             WHERE e.site_path = ?1 AND e.site_start >= ?2 AND e.site_start <= ?3 AND e.site_end <= ?3 {BY_SITE}"
         ),
         vec![
             Sql::Text(key.path.clone()),

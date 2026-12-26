@@ -65,6 +65,8 @@ pub(super) struct Places {
     pub open_ends: BTreeSet<String>,
     /// Programs past the size cap, which no link and no text answer is read from.
     pub large: Vec<String>,
+    /// The bytes of files past the size cap that were read as text: what is left of the bound for them is less by this.
+    pub read_past_cap: u64,
     /// Something that may hold a use of one of those functions was not looked into.
     pub blind: bool,
     /// Matches in data files, which are counted and never quoted: lines and files.
