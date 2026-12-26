@@ -2,7 +2,10 @@
 //! something without a stored reference is.
 
 use crate::index::parse;
+use regex::{Captures, Regex};
+use std::borrow::Cow;
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 /// Byte ranges by class, in the order the parse met them.
 #[derive(Debug, Default)]
@@ -52,6 +55,26 @@ pub(super) fn grammar(language: &str) -> Option<tree_sitter::Language> {
 
 fn in_class(member: tree_sitter::Node) -> bool {
     member.parent().is_some_and(|p| p.kind() == "class_body")
+}
+
+/// What the name of a member spells, bare or in quotes, with its escapes read: the constructor is one however it is
+/// written. An escape that spells no letter is left as it is.
+fn spelled(written: &str) -> Cow<'_, str> {
+    static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
+        let escape = r"\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r\n|[\r\n\u{2028}\u{2029}])|([^bfnrtvux0-9]))";
+        Regex::new(escape).unwrap()
+    });
+    ESCAPE.replace_all(written.trim_matches(['"', '\'']), |found: &Captures| {
+        match (found.get(1).or(found.get(2)).or(found.get(3)), found.get(5)) {
+            (Some(hex), _) => u32::from_str_radix(hex.as_str(), 16)
+                .ok()
+                .and_then(char::from_u32)
+                .map_or_else(|| found[0].to_owned(), String::from),
+            (None, Some(itself)) => itself.as_str().to_owned(),
+            // the string goes on in the next line
+            (None, None) => String::new(),
+        }
+    })
 }
 
 /// What stands inside parentheses, a type assertion, `satisfies` and `!`, in any nesting: none of them runs it.
@@ -150,10 +173,8 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
                 // making one: parameters and their defaults run when it is called
                 let part = if kind == "method_definition" {
                     let name = node.child_by_field_name("name");
-                    let made = !fixed
-                        && name.is_some_and(|n| {
-                            text[n.byte_range()].trim_matches(['"', '\'']) == "constructor"
-                        });
+                    let made =
+                        !fixed && name.is_some_and(|n| spelled(&text[n.byte_range()]) == "constructor");
                     (!made).then_some(node)
                 } else {
                     let value = node.child_by_field_name("value");

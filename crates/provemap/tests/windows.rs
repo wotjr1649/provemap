@@ -4287,6 +4287,50 @@ fn explore_path_runs_the_lines_a_javascript_class_holds_for_what_it_makes() {
     assert!(path.contains("\nroute 1 of "), "{path}");
 }
 
+/// A name that spells `constructor` with escapes is the constructor in JavaScript and TypeScript; `["constructor"]`, a
+/// `static` one and `#constructor` are not.
+#[test]
+fn explore_path_reads_a_constructor_name_written_with_escapes() {
+    let f = Fixture::new();
+    let classes = [
+        (
+            "Unicode",
+            r#""\u0063onstructor"() { unicode(); }"#,
+            "unicode",
+            true,
+        ),
+        ("Hex", r"'\x63onstructor'() { hex(); }", "hex", true),
+        ("Braced", r#""\u{63}onstructor"() { braced(); }"#, "braced", true),
+        ("Cut", "\"con\\\nstructor\"() { cut(); }", "cut", true),
+        ("Own", r#""c\onstructor"() { own(); }"#, "own", true),
+        ("Key", r#"["constructor"]() { key(); }"#, "key", false),
+        ("Fixed", r#"static "\u0063onstructor"() { fixed(); }"#, "fixed", false),
+        ("Hidden", "#constructor() { hidden(); }", "hidden", false),
+        ("Other", r#""\u0064onstructor"() { other(); }"#, "other", false),
+    ];
+    let mut text = String::new();
+    for (class, member, called, _) in classes {
+        text += &format!(
+            "export function {called}() {{}}\nexport class {class} {{ {member} }}\n\
+             export function mk{class}() {{ new {class}(); }}\n"
+        );
+    }
+    f.files(&[("a.ts", &text), ("b.js", &text)]);
+    f.run("index");
+    for file in ["a.ts", "b.js"] {
+        for (class, _, called, made) in classes {
+            let query = format!("{file}:mk{class} -> {file}:{called}");
+            let (_, path) = f.explore(&query, "path");
+            let said = if made {
+                "\nroute 1 of "
+            } else {
+                "\nno linked path from "
+            };
+            assert!(path.contains(said), "{query}: {path}");
+        }
+    }
+}
+
 /// Naming a class and making one of it are one way into what is asked about, and only making leads on to what it extends.
 #[test]
 fn explore_path_gives_a_class_named_and_made_one_route() {
