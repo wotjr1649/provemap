@@ -18,10 +18,11 @@ pwsh -NoProfile -File scripts/check-git-revs.ps1
 pwsh -NoProfile -File scripts/check-test-tiers.ps1
 ```
 
-The question suite of change 0003 (`eval/questions/README.md`) and the cost figures are not CI gates yet. They need
-local clones of the three other trees and a release build of `provemap`. Each tree is a full clone of its pinned commit,
-never stripped as a fetched corpus is, so files such as `AGENTS.md` are part of what is asked; a tree that
-`eval/corpora.toml` holds out is refused. Nothing of a tree is built or run.
+`ci` holds the marks of the question suite of change 0003 (`eval/questions/README.md`) to their record (job `questions`,
+"CI"); the cost figures are not a CI gate. A local run of either needs local clones of the three other trees and a release
+build of `provemap`. Each tree is a full clone of its pinned commit, never stripped as a fetched corpus is, so files such
+as `AGENTS.md` are part of what is asked; a tree that `eval/corpora.toml` holds out is refused. Nothing of a tree is built
+or run.
 
 ```sh
 cargo run -p provemap-eval --locked -- questions --bin target/release/provemap.exe --repo provemap=. --repo codegraph=<clone> --repo graphify=<clone> --repo spannercg=<clone>
@@ -192,8 +193,8 @@ the static review remain of that barrier. A tool that cannot meet one is not run
 - The required check `ci` is the job `ci` of `.github/workflows/ci.yml`: it aggregates the Windows jobs `fmt-policy`
   (format, the prebuilt `cargo-deny` and its checks, the grammar revision check), `clippy`, `test-heavy` and `test-rest`
   (the whole workspace test run in two halves that run side by side, the tier-table check, the split check and the
-  60-second report) and `eval` (one leg each for `differential`, `mutation`, `differential-ts-a`, `differential-ts-b`,
-  `mutation-ts-must-fail`, `mutation-ts-2`, `mutation-ts-6-a`, `mutation-ts-6-b`, `a1-rust` and `a1-typescript`), all on
+  60-second report), `questions` (below) and `eval` (one leg each for `differential`, `mutation`,
+  `differential-ts-a`, `differential-ts-b`, `mutation-ts-must-fail`, `mutation-ts-2`, `mutation-ts-6-a`, `mutation-ts-6-b`, `a1-rust` and `a1-typescript`), all on
   `windows-2025`. It passes only when every one of them succeeded (failure, cancelled and skipped all fail; a dropped
   job fails it). It also reports the time budget (below), which fails nothing. It keeps the job id `ci` with no `name:`
   and no matrix, so the check is named exactly `ci`. The job `linux` (ubuntu-24.04: build and tests) is informational
@@ -215,6 +216,14 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   job `ci` adds `actions: read` to read its own run's job times), check out with `persist-credentials: false`, never use
   `pull_request_target` or `workflow_run` with a pull-request checkout, and never open pull requests.
 - CI never runs oracles; it compares against committed golden files.
+- The job `questions` (owner, 2026-12-26) builds `provemap` and `provemap-eval` in release, fetches the four trees of
+  `eval/questions` without history (URL and commit from each question file) into the runner's temporary directory and runs
+  `provemap-eval questions --not-worse-than eval/questions/floor.toml`. Nothing of a tree is built or run. It fails when a
+  recorded or added question scores below the record (correct, partial, none, wrong, from best to worst) or is in only one
+  of the record and the run, and when the questions are not the 31 recorded and at least 12 added of spec G1; unseen
+  questions are not in it. A rise passes and says to renew the record
+  (`eval/questions/README.md`). The record is a gate: a pull request that changes it needs the owner's approval, and no
+  mark is lowered in it without that.
 - The `eval` legs build `provemap-eval` in release and fetch what they need into the runner's temporary directory:
   `differential` runs `differential-rust rust-crawdad --seeds 50` (spec A2) and `mutation` runs `--mutation --seeds 100`
   (with each invalidation rule disabled in turn, some seed must fail), both on rust-crawdad and its `alt_commit`;
@@ -241,8 +250,8 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   `completed_at`) and records it in the pull request, also when it is over 600 s. A run is never re-run for time.
 - **Cache.** Cargo's registry index and cache, the git database and `target` are restored by `actions/cache/restore` on
   every run and saved by `actions/cache/save` only on a push to `main` (never by a pull request) and only when the key
-  was not found; keys name the job group, the runner image and the hash of `rust-toolchain.toml`, `Cargo.lock` and
-  `.cargo/config.toml`. Cargo checks its own fingerprints, and every command still runs on a hit. The first run of a
+  was not found (`questions` saves none: it restores what the `differential` leg of `eval` saves); keys name the job
+  group, the runner image and the hash of `rust-toolchain.toml`, `Cargo.lock` and `.cargo/config.toml`. Cargo checks its own fingerprints, and every command still runs on a hit. The first run of a
   new workflow is cold; the budget is judged on cold runs.
 - **cargo-deny** is installed from the official release asset recorded in "Tools", verified against the pinned SHA-256
   before it is extracted; there is no fallback to another version or source. A new version follows the 7-day rule and
@@ -283,6 +292,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `deny-licences-sources` | PR | same | `cargo deny check licenses sources` | 0001 A11 | job `fmt-policy` |
 | `deny-bans` | PR | same | `cargo deny --workspace --exclude provemap-eval check bans` | 0001 A11; no network crates in the product | job `fmt-policy` |
 | `git-revs` | PR | same | `pwsh -NoProfile -File scripts/check-git-revs.ps1` | 0001 A11 (grammar git revisions) | job `fmt-policy` |
+| `questions` | PR | same | `provemap-eval questions --not-worse-than eval/questions/floor.toml` with `--bin` and a `--repo` for each tree | 0003 G1 (no recorded or added question scores below the record; owner, 2026-12-26) | job `questions` |
 | `tier-table` | PR | same | `pwsh -NoProfile -File scripts/check-test-tiers.ps1` | 0002 B11 (inventory covered) | job `test-rest` |
 | `test-split` | PR | same | `pwsh -NoProfile -File scripts/run-tests.ps1 -Verify` | 0002 B11 (the two test jobs together run every test once) | job `test-rest` |
 | `provemap-engine:lib` | PR | same | `cargo test --workspace --locked` | engine unit tests, and the query-plan guard of the partition-row check (I7: primary-key seeks, no fact-table scan). It also has seven real-transition checks of the watch loop's periodic deadline and deferred BUSY paths, driven by explicit instants and no sleeps (0002 O5 retry coverage) | 80 run, 1 ignored (below) |

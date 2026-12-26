@@ -1,0 +1,423 @@
+# What today's answers score (change 0003). Written by `provemap-eval questions --record`.
+# Each question is asked once and an `ambiguous` answer is not followed up, so the answers may be understated.
+status = "BASELINE (not a pass)"
+product_last_change = "383620d737543b8246462d9346d63e8fee1d0d7e"
+product_sources_changed = false
+eval_commit = "70087956306c79ec4c9ff18e4b1822bfcf9f4d84"
+eval_sources_changed = false
+provemap = "provemap 0.1.0"
+provemap_blake3 = "30724cb7e68a42c33f5d6236d8ff20a4121ba2a98f4c5493e985a01b4868cc27"
+rustc = "rustc 1.100.1 (20ddd0171 2026-11-25)"
+git = "git version 2.55.0.windows.3"
+platform = "x86_64 Microsoft Windows [Version 10.0.26300.10251]"
+
+[[tree]]
+name = "codegraph"
+repository = "https://github.com/colbymchenry/codegraph"
+commit = "1dd70eb2f9987e2110f8962557f467f6107a94ae"
+questions_blake3 = "9bbe96fb55d4a7a3f3dbbc77790db627fada4d011afab7ba52455ed75920e58e"
+
+[[tree]]
+name = "graphify"
+repository = "https://github.com/Graphify-Labs/graphify"
+commit = "2229fd5871a460d383406b889fe3ba1f7108a418"
+questions_blake3 = "b2e81746cfbd8213f5f75ad9b80588d8afe09db9d3076a10626c6110b1c2917f"
+
+[[tree]]
+name = "provemap"
+repository = "https://github.com/wotjr1649/provemap"
+commit = "0c13d84fc20044f5a891a4ed97a84563cb954af1"
+questions_blake3 = "aae1fe1a9dda3e2ad4f201b3e4c046ff4f1b5594a9f6c5360f3bf0f9919a3ad9"
+
+[[tree]]
+name = "spannercg"
+repository = "https://github.com/cloudspannerecosystem/spannercg"
+commit = "4ef0fe2ce5f82e446c68fdbe5bcaafcbae975abe"
+questions_blake3 = "2b8f771ba814d7431294c2a209d75141f2a47dfbb31b7d0e02cc5549018b6db5"
+
+[[result]]
+id = "C1"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 1
+wanted = 1
+note = ""
+
+[[result]]
+id = "C2"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 23
+wanted = 23
+note = ""
+
+[[result]]
+id = "C3"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 22
+wanted = 22
+note = ""
+
+[[result]]
+id = "C4"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 10
+wanted = 10
+note = ""
+
+[[result]]
+id = "C5"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 129
+wanted = 129
+note = ""
+
+[[result]]
+id = "C6"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 46
+wanted = 46
+note = ""
+
+[[result]]
+id = "C7"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 7
+wanted = 7
+note = ""
+
+[[result]]
+id = "C8"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 2
+wanted = 2
+note = ""
+
+[[result]]
+id = "C9"
+group = "added"
+step = 1
+verdict = "partial"
+found = 4
+wanted = 11
+note = "listed, not linked"
+
+[[result]]
+id = "C10"
+group = "added"
+step = 1
+verdict = "correct"
+found = 2
+wanted = 2
+note = ""
+
+[[result]]
+id = "C11"
+group = "added"
+step = 1
+verdict = "correct"
+found = 1
+wanted = 1
+note = ""
+
+[[result]]
+id = "G1"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 2
+wanted = 2
+note = ""
+
+[[result]]
+id = "G2"
+group = "recorded"
+step = 2
+verdict = "partial"
+found = 6
+wanted = 30
+note = "listed, not linked"
+
+[[result]]
+id = "G3"
+group = "recorded"
+step = 2
+verdict = "partial"
+found = 0
+wanted = 15
+note = "listed, not linked"
+
+[[result]]
+id = "G4"
+group = "recorded"
+step = 2
+verdict = "partial"
+found = 0
+wanted = 27
+note = "says how many it left out"
+
+[[result]]
+id = "G5"
+group = "recorded"
+step = 2
+verdict = "partial"
+found = 1
+wanted = 88
+note = "says how many it left out"
+
+[[result]]
+id = "G6"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 18
+wanted = 18
+note = ""
+
+[[result]]
+id = "G7"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 73
+wanted = 73
+note = ""
+
+[[result]]
+id = "G8"
+group = "recorded"
+step = 0
+verdict = "wrong"
+found = 0
+wanted = 2
+note = "silent miss"
+
+[[result]]
+id = "G9"
+group = "added"
+step = 2
+verdict = "partial"
+found = 0
+wanted = 10
+note = "listed, not linked"
+
+[[result]]
+id = "G10"
+group = "added"
+step = 2
+verdict = "partial"
+found = 0
+wanted = 2
+note = "listed, not linked"
+
+[[result]]
+id = "G11"
+group = "added"
+step = 1
+verdict = "correct"
+found = 3
+wanted = 3
+note = ""
+
+[[result]]
+id = "P1"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 2
+wanted = 2
+note = ""
+
+[[result]]
+id = "P2"
+group = "recorded"
+step = 2
+verdict = "partial"
+found = 35
+wanted = 39
+note = "listed, not linked"
+
+[[result]]
+id = "P3"
+group = "recorded"
+step = 2
+verdict = "partial"
+found = 0
+wanted = 2
+note = "listed, not linked"
+
+[[result]]
+id = "P4"
+group = "recorded"
+step = 2
+verdict = "partial"
+found = 4
+wanted = 20
+note = "says how many it left out"
+
+[[result]]
+id = "P5"
+group = "recorded"
+step = 2
+verdict = "partial"
+found = 24
+wanted = 29
+note = "listed, not linked"
+
+[[result]]
+id = "P6"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 14
+wanted = 14
+note = ""
+
+[[result]]
+id = "P7"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 4
+wanted = 4
+note = ""
+
+[[result]]
+id = "P8"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 2
+wanted = 2
+note = ""
+
+[[result]]
+id = "P9"
+group = "added"
+step = 1
+verdict = "correct"
+found = 9
+wanted = 9
+note = ""
+
+[[result]]
+id = "P10"
+group = "added"
+step = 1
+verdict = "correct"
+found = 2
+wanted = 2
+note = ""
+
+[[result]]
+id = "P11"
+group = "added"
+step = 1
+verdict = "correct"
+found = 2
+wanted = 2
+note = ""
+
+[[result]]
+id = "S1"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 2
+wanted = 2
+note = ""
+
+[[result]]
+id = "S2"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 4
+wanted = 4
+note = ""
+
+[[result]]
+id = "S3"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 21
+wanted = 21
+note = ""
+
+[[result]]
+id = "S4"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 12
+wanted = 12
+note = ""
+
+[[result]]
+id = "S5"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 86
+wanted = 86
+note = ""
+
+[[result]]
+id = "S6"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 18
+wanted = 18
+note = ""
+
+[[result]]
+id = "S8"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 1
+wanted = 1
+note = ""
+
+[[result]]
+id = "S9"
+group = "added"
+step = 1
+verdict = "correct"
+found = 2
+wanted = 2
+note = ""
+
+[[result]]
+id = "S10"
+group = "added"
+step = 1
+verdict = "correct"
+found = 2
+wanted = 2
+note = ""
+
+[[result]]
+id = "S11"
+group = "added"
+step = 1
+verdict = "correct"
+found = 4
+wanted = 4
+note = ""

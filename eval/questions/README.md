@@ -1,13 +1,13 @@
 # Question suite (change 0003, G1)
 
-One file per tree: `<tree>.toml`. `baseline.toml` and `cost.toml` are records, not question files. A fact was read from
-the source at the pinned commit, never taken from a provemap answer; a second person checks it.
+One file per tree: `<tree>.toml`. `baseline.toml`, `cost.toml` and `floor.toml` are records, not question files. A fact
+was read from the source at the pinned commit, never taken from a provemap answer; a second person checks it.
 
 ## Run
 
 ```text
 provemap-eval questions --bin <provemap> --repo provemap=. --repo codegraph=<clone> --repo graphify=<clone> \
-    --repo spannercg=<clone> [--step 1|2] [--record <file>] [--questions <file>]
+    --repo spannercg=<clone> [--step 1|2 | --not-worse-than <record>] [--record <file>] [--questions <file>]
 ```
 
 Each `--repo` is a local git repository that holds the pinned commit. The tree is cloned into a temporary directory,
@@ -20,6 +20,26 @@ least 12 added, at least 10 unseen, a `--repo` for every tree) and otherwise fai
 unless every `recorded` question of steps 1 to N is correct, no answer is wrong, and 60% (N = 1) or 85% (N = 2) of the
 `added` and of the `unseen` questions are correct. The run prints the provenance and the question digests with
 `step N met` or `step N not met`. Each question is asked once; an `ambiguous` answer is not followed up.
+
+## The floor
+
+`floor.toml` is what `--record` wrote for the product and scorer of one commit (named in its header). The job `questions`
+of `ci` runs `--not-worse-than eval/questions/floor.toml`: the recorded and added questions are compared by id, and the
+run fails where one scores lower than the record (correct, partial, none, wrong, from best to worst) or is in only one of
+the two. It also fails, before a tree is asked, unless the questions are the 31 recorded and at least 12 added of spec G1,
+since a question gone from the files and from the record alike would not be missed by comparing them. The unseen
+questions are not compared, and the question digests are not checked.
+
+A rise passes and says to renew. To renew:
+
+1. Build `provemap` and `provemap-eval` in release from a clean commit.
+2. Run the command above with `--not-worse-than eval/questions/floor.toml --record <candidate>`, the candidate outside
+   `eval/questions` (any other `.toml` file there is read as a question file). A comparison that fails writes no
+   record.
+3. Check that `product_sources_changed` and `eval_sources_changed` in its header are `false`, read its difference from
+   `floor.toml`, and replace `floor.toml` with it.
+
+A mark is lowered in it only with the owner's approval. `--record` without `--not-worse-than` compares with nothing.
 
 ## Cost figures
 
@@ -141,4 +161,5 @@ passed with `--questions`; the implementer does not see it. The owner may add qu
 
 A run prints and records of the group `unseen` only the digest of each file and the number of answers per verdict.
 `--detail <file>` writes ids, verdicts and notes for the one who drew them, and says why a file does not load or a
-question could not be asked.
+question could not be asked. It is not taken with `--not-worse-than`: such a command is refused before anything is read
+or written, so the comparison and the detail file are asked for in runs of their own.
