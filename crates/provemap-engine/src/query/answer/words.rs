@@ -161,6 +161,16 @@ fn inbound(c: &Connection) -> Result<HashMap<Key, i64>> {
     Ok(rows)
 }
 
+/// The stage of the `cut:` line for the sections of users that did not fit.
+const USERS_CUT: &str = "users sections (view=users)";
+
+fn cut_line(dropped: &[&str]) -> String {
+    format!(
+        "cut: dropped {}; lines of one file: rg -n -w NAME FILE",
+        dropped.join(", ")
+    )
+}
+
 /// The definitions the words of `query` find, best first, with the first bodies and who uses those; nothing when no
 /// name holds one of the words.
 pub(super) fn answer(
@@ -322,6 +332,8 @@ pub(super) fn answer(
     let mut left = budget.saturating_sub(
         length(&text)
             + length(&warned)
+            // the line that says what did not fit
+            + length(&cut_line(&["source lines", "further links", USERS_CUT]))
             + if none {
                 render::qualifier_room(behind, NO_USER)
             } else {
@@ -343,13 +355,17 @@ pub(super) fn answer(
     let linked = (links.iter().take(LINKS))
         .take_while(|row| taken(std::slice::from_ref(row)))
         .count();
+    let sections = users.len();
     let users: Vec<&Vec<String>> = users.iter().filter(|u| taken(u)).collect();
+    let mut unshown = false;
     for (line, body) in &listed {
         let _ = writeln!(text, "{line}");
         if taken(body) {
             body.iter().for_each(|l| {
                 let _ = writeln!(text, "{l}");
             });
+        } else {
+            unshown = true;
         }
     }
     if linked > 0 {
@@ -364,10 +380,23 @@ pub(super) fn answer(
     } else if no_link {
         let _ = writeln!(text, "{NO_LINK}");
     }
+    let mut dropped = vec![];
+    if unshown {
+        dropped.push("source lines");
+    }
+    if linked < links.len().min(LINKS) {
+        dropped.push("further links");
+    }
+    if users.len() < sections {
+        dropped.push(USERS_CUT);
+    }
     for line in users.into_iter().flatten() {
         let _ = writeln!(text, "{line}");
     }
     text += &warned;
+    if !dropped.is_empty() {
+        let _ = writeln!(text, "{}", cut_line(&dropped));
+    }
     if text.chars().count() > budget {
         text = render::truncate(&text, budget);
     }

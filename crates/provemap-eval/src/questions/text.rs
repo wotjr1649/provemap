@@ -309,10 +309,10 @@ impl Reader {
         Some(())
     }
 
-    /// `  caller -> callee  path:lines  level[  ->path:line]`: links of the callee at those lines. They lead where the
-    /// row says, else to the one definition listed by that name.
+    /// `  caller -> callee  path:lines  level[  ->path:line]`: links of the callee at those lines, between definitions
+    /// the answer lists. They lead where the row says, else to the one definition listed by that name.
     fn link_row(&mut self, row: &str) -> Option<()> {
-        let (_, rest) = token(row)?;
+        let (caller, rest) = token(row)?;
         let (callee, rest) = token(rest.strip_prefix(" -> ")?)?;
         let (path, lines, rest) = place(gap(rest)?)?;
         let (level, rest) = field(gap(rest)?);
@@ -326,6 +326,10 @@ impl Reader {
                 }
             }
         };
+        let listed = |name: &str| self.listed.iter().any(|d| d.0 == name);
+        if !listed(&caller) || !listed(&callee) {
+            return Some(());
+        }
         self.placed = true;
         for line in lines {
             self.claim(&path, line, &short(&callee), links(level), false, row);
@@ -455,13 +459,16 @@ impl Reader {
             self.a.cut = true;
         } else if line == "indirect users:" {
             self.rows = Rows::Indirect;
-        } else if line == "links among them:" {
+        } else if line == "links among them:" && self.view.is_empty() {
+            // the blocks that only an answer without a view prints are read nowhere else
             self.rows = Rows::Links;
         } else if line.ends_with(" more link") || line.ends_with(" more links") {
             self.a.cut = true;
-        } else if line.starts_with("reached through them: ") {
+        } else if line.starts_with("reached through them: ") && self.view.is_empty() {
             self.rows = Rows::Reached;
-        } else if line.ends_with(" also pass:") || line.ends_with(" also passes:") {
+        } else if (line.ends_with(" also pass:") || line.ends_with(" also passes:"))
+            && matches!(self.view.as_str(), "" | "path")
+        {
             self.rows = Rows::Passed;
         } else if line.contains(" more indirect user") {
             self.a.cut = true;

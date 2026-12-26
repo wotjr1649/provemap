@@ -1227,7 +1227,7 @@ block    = 4SP N SEP source                                         (the body of
 literal  = "literal search: rg -n -F -- '" piece "'"             (above `lists`, for three words or more; the longest
                                                                       piece of the query that every shell takes as written)
 lists    = N (" definitions match " | " definition matches ") words "; the first " N ":"
-         | "users: " N " definitions" | "users of " name ":"  [N " more user" ["s"]]
+         | "users: " N " definition" ["s"] | "users of " name ":"  [N " more user" ["s"]]
          | "no definition of " name "; definitions that start with it:"
          | "also starting with it:"                                   (definitions follow as subject lines)
          | "no definition of " name "; lines that contain it:" | "lines that contain it:"      (files and rows follow)
@@ -1245,16 +1245,18 @@ empty    = "no linked path from " name " to " name | "no drift in " path
          | path " is a " ("file" | "folder" | "heading") "; " what takes it
          | name " is a definition in " path "; view=" view " takes a file"
          | "view=path takes A -> B, two definitions"
-routes   = "route " I " of " N ", " H " hops:" [" " name "  " path [":" N]]  then files and rows
+routes   = "route " I " of " N ", " H " hop" ["s"] ":" [" " name "  " path [":" N]]  then files and rows
                                                      (the goal is written where H is 0, and no rows follow it)
-         | N " open ends, nearest first:"  then open rows
+         | N " open end" ["s"] ", nearest first:"  then open rows
 others   = ("route " N | "routes " N "-" N) [" of the " N " counted"]            (after the last route printed)
-           (" also pass:" | " also passes:" then rows  2SP name SEP path ":" N SEP N " routes", [N " more definitions"]
+           (" also pass:" | " also passes:" then rows  2SP name SEP path ":" N SEP N " route" ["s"],
+              [N " more definition" ["s"]]
             | " pass" ["es"] " only definitions of the routes above")
 links    = "links among them:" then rows  2SP name " -> " name SEP path ":" N {"," N} SEP level [SEP "->" path ":" N],
-           [N " more links"]  |  "no link among them"                                          (without a view)
-reach    = "reached through them: " N " definitions, " N " of them in tests" then rows  2SP path SEP N " definitions",
-           [N " more files"]  |  "reached through them: 0 definitions by proven links"         (without a view)
+           [N " more link" ["s"]]  |  "no link among them"                                          (without a view)
+reach    = "reached through them: " N " definition" ["s"] ", " N " of them in tests"                 (without a view)
+           [then rows  2SP path SEP N " definition" ["s"], [N " more files"]]   (an answer by words gives the count alone)
+           |  "reached through them: 0 definitions by proven links"
 behind   = "NOT complete, the index is behind the files"     (a status, or under a line that says there is nothing; see "State")
 refusal  = "nothing matches " query "; try rg" | "several definitions; ask with one of them"
 SEP      = two or more spaces
@@ -1333,7 +1335,7 @@ SEP      = two or more spaces
   `crate`; a function of another package that is only named counts too, and so do a name among the tokens of a macro
   written as a call of something the repository defines and `name!` of a macro of the repository); a link to what does
   not hold all that runs, which is a `macro_rules!` macro (`macro`), a member of a trait or an interface (`dispatch`;
-  not a field of one that is only read or written),
+  a field too, since a getter or a setter may stand where it is declared),
   a TypeScript signature that the graph holds as having its implementation elsewhere (`no body`: an overload signature,
   `declare function`) or a value that is called (`callback`); a link that does not rule out what it does not name, by
   the rule that leaves a line of `users` open, or that ends at an import or export, which a chain still runs through;
@@ -1416,9 +1418,9 @@ SEP      = two or more spaces
   listed, `links among them:` says which uses which (a row for a caller, a callee and a level, proven ones first, ten
   at most, then how many more; `->path:line` where two listed definitions bear the callee's name), or
   `no link among them`. Where a definition has users, `reached through them:` counts the definitions that reach the
-  listed ones through them by proven links, as `view=impact` walks, with a row for each file, those of tests first,
-  five at most; an answer by words gives that count under each `users of` section. Of the budget the links and the
-  reach come after the first body and before the documents. It claims nothing complete:
+  listed ones through them by proven links, as `view=impact` walks, with a row for each file, those with a definition
+  of a test first, five at most; an answer by words gives that count under each `users of` section. Of the budget the
+  links and the reach come after the first body and before the documents. It claims nothing complete:
   `users` and `impact` list every line. The path of a file gets its outline, also where a definition bears its name, as
   the module of a TypeScript file does. `path#anchor`, and under `users` and `impact` the path of a file no definition
   is named by, list the lines of documents that link there, to the file, a heading of it or a line of it, as rows under
@@ -1471,10 +1473,13 @@ SEP      = two or more spaces
   `other lines` (those that `omitted` counts as O), `test lines (counted per file)`, `possible uses`, `test files`,
   `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`
   (the `omitted` line stays); an answer without a view has `further links`,
-  `further documents`, whose lines it counts as O, and
-  `source lines` where it leaves out the source of a definition. `complete by name, direct users` means
-  the direct users are complete and the indirect users are listed but not proven complete; it is not said when any of
-  them is left out.
+  `further documents`, whose lines it counts as O,
+  `reach (view=impact)` where a row of that count or its head did not fit, `users sections (view=users)` in an answer by
+  words, and `source lines` where it leaves out the source of a definition. Where `everything below` is dropped, the
+  header, the lines that say what was not read (`changed since indexed`, `not read`, `fresh paths skipped`,
+  `not answered for`), a status and the `cut` line have their room before any other line.
+  `complete by name, direct users` means the direct users are complete and the indirect users are listed but not proven
+  complete; it is not said when any of them is left out.
 - **Shorter forms,** which leave no place out. Files not read for the same reason share one line, which names eight and
   counts the rest; the reader also takes `not read: path (why)`, one file to a line. The files that changed or wait to
   be indexed share one line in the same way. Where an answer has to drop place lines these lines name three, so that no
