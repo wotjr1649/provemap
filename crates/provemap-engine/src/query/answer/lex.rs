@@ -2,6 +2,7 @@
 //! something without a stored reference is.
 
 use crate::index::parse;
+use std::collections::HashSet;
 
 /// Byte ranges by class, in the order the parse met them.
 #[derive(Debug, Default)]
@@ -16,6 +17,9 @@ pub(super) struct Lex {
     /// Of the classes of JavaScript and TypeScript: what runs when one is defined, or is held until it is called, and so
     /// not by making one. Ranges can lie inside one another.
     pub apart: Vec<(usize, usize)>,
+    /// Where the names start of the fields of an object that hold a function: making one of the class runs nothing of
+    /// such a field.
+    pub holders: HashSet<usize>,
     /// Decorators, which run when what they stand at is defined and never when it is used.
     pub decorators: Vec<(usize, usize)>,
     /// The `extends` clauses of classes.
@@ -48,6 +52,27 @@ pub(super) fn grammar(language: &str) -> Option<tree_sitter::Language> {
 
 fn in_class(member: tree_sitter::Node) -> bool {
     member.parent().is_some_and(|p| p.kind() == "class_body")
+}
+
+/// What stands inside parentheses, a type assertion, `satisfies` and `!`, in any nesting: none of them runs it.
+fn bare(mut node: tree_sitter::Node) -> tree_sitter::Node {
+    loop {
+        let mut cursor = node.walk();
+        let mut parts = node.named_children(&mut cursor).filter(|c| !c.is_extra());
+        let inner = match node.kind() {
+            // `<T>x`: the type comes first
+            "type_assertion" => parts.last(),
+            "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression" => parts.next(),
+            _ => None,
+        };
+        let Some(inner) = inner else {
+            return node;
+        };
+        node = inner;
+    }
 }
 
 /// The classes of `text`. A file that does not parse in time is unparsed as a whole.
@@ -131,13 +156,20 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
                         });
                     (!made).then_some(node)
                 } else {
-                    node.child_by_field_name("value").filter(|v| {
-                        fixed
-                            || matches!(
-                                v.kind(),
-                                "arrow_function" | "function_expression" | "generator_function"
-                            )
-                    })
+                    let value = node.child_by_field_name("value");
+                    let function = value.is_some_and(|v| {
+                        matches!(
+                            bare(v).kind(),
+                            "arrow_function" | "function_expression" | "generator_function"
+                        )
+                    });
+                    if function
+                        && !fixed
+                        && let Some(name) = node.child_by_field_name("name")
+                    {
+                        lex.holders.insert(name.start_byte());
+                    }
+                    value.filter(|_| fixed || function)
                 };
                 lex.apart
                     .extend(part.map(|p| (p.start_byte(), p.end_byte())));

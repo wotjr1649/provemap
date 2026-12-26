@@ -4326,6 +4326,59 @@ fn explore_path_runs_no_function_a_field_only_holds() {
     assert!(path.contains("\nroute 1 of 1, 2 hops:\n"), "{path}");
 }
 
+/// What stands around a function a field holds runs it no sooner: a type assertion, `satisfies`, `!`, parentheses or a
+/// type written on the field, in any nesting. What is called inside them does run, and so does a call of the field.
+#[test]
+fn explore_path_looks_through_what_stands_around_a_function_a_field_holds() {
+    let f = Fixture::new();
+    let held = [
+        "cast", "angle", "sat", "bang", "paren", "nested", "typed", "keyed",
+    ];
+    let run = ["called", "iife"];
+    let script = ["wrapped", "given", "started"];
+    let lib = |names: &[&str]| -> String {
+        (names.iter())
+            .map(|name| format!("export function {name}() {{}}\n"))
+            .collect()
+    };
+    let typed = lib(&held)
+        + &lib(&run)
+        + "type Fn = () => void;\n\
+         export class C {\n  a = (() => cast()) as Fn;\n  b = <Fn>(() => angle());\n  \
+         c = (() => sat()) satisfies Fn;\n  d = (() => bang())!;\n  e = ((/* why */ () => paren()));\n  \
+         g = <Fn>(((function () { nested(); }) satisfies Fn)!) as Fn;\n  h: Fn = () => typed();\n  \
+         [\"k\"] = (() => keyed()) as Fn;\n  i = (called()) as unknown;\n  j = (() => iife())() as unknown;\n}\n\
+         export function mk() { return new C(); }\nexport function use(c: C) { c.a(); c.h(); }\n";
+    let plain = lib(&script)
+        + "export class D {\n  f = ((() => wrapped()));\n  i = (given());\n  j = ((() => started())());\n}\n\
+         export function mkD() { return new D(); }\n";
+    f.files(&[("a.ts", &typed), ("b.js", &plain)]);
+    f.run("index");
+    // a chain that starts at the class has every line the class itself holds, those of `["k"]` among them
+    for (from, name) in (held.iter())
+        .flat_map(|name| [("mk", *name), ("C", *name)])
+        .filter(|asked| *asked != ("C", "keyed"))
+        .chain([("mkD", "wrapped")])
+    {
+        let (_, path) = f.explore(&format!("{from} -> {name}"), "path");
+        assert!(
+            path.contains("\nno linked path from "),
+            "{from} {name}: {path}"
+        );
+    }
+    for (from, name) in [
+        ("mk", "called"),
+        ("mk", "iife"),
+        ("mkD", "given"),
+        ("mkD", "started"),
+        ("use", "cast"),
+        ("use", "typed"),
+    ] {
+        let (_, path) = f.explore(&format!("{from} -> {name}"), "path");
+        assert!(path.contains("\nroute 1 of "), "{from} {name}: {path}");
+    }
+}
+
 /// An indirect user is no surer than the weakest link between it and what is asked about.
 #[test]
 fn explore_impact_gives_an_indirect_user_the_weakest_level_of_its_chain() {

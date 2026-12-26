@@ -600,6 +600,15 @@ fn constructed(files: &mut Files, class: &Key) -> Result<Vec<Key>> {
         .collect::<rusqlite::Result<_>>()?;
     let mut members = vec![];
     for (kind, qualified_name, ordinal, start, name) in held {
+        // a function that is wrapped, or stands under a written type, is held all the same, and is no `plain_fn`
+        if kind == "property"
+            && files.load(&class.path)?.is_ok_and(|doc| {
+                matches!(doc.info.language.as_str(), "typescript" | "javascript")
+                    && files.lex(&doc).holders.contains(&offset(name))
+            })
+        {
+            continue;
+        }
         // a `static` field is set when the class is defined, not when one is made, and a `static` method is no
         // constructor
         let once = files.load(&class.path)?.is_ok_and(|doc| {

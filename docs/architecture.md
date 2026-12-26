@@ -1324,7 +1324,8 @@ SEP      = two or more spaces
   and a definition whose file changed or is gone (`text, changed since indexed  PATH`, no line; `text, not checked`
   where the file cannot be read and nothing says it changed). Making one of a class runs its constructor (`__new__` too
   in Python) and the initializers of its fields, which are reached as the class is; a getter, a setter, a `static` member
-  and a function that is the value of a field are none of these, and a class in a file that changed is read for none of
+  and a function that is the value of a field are none of these, also where it stands in parentheses, under a type
+  assertion, `satisfies` or `!`, or the field has a written type. A class in a file that changed is read for none of
   this, so that it is such an open end. What the class extends is a hop of its own, by the line of the heritage clause at
   the level of that link, followed only where one of the class is made or the chain starts at it, not where the class is
   only named; it leads to what making the base runs, never to its other methods. A base that is not linked is an open end
