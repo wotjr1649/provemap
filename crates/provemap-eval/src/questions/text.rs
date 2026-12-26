@@ -135,6 +135,16 @@ fn short(name: &str) -> String {
     if last.is_empty() { name } else { last }.to_owned()
 }
 
+/// The name a fact writes for a definition of `kind`: the whole text of a heading, else the last segment of a name of
+/// code. `heading` with anything added as to a level is no kind, and names nothing.
+fn defined(name: &str, kind: &str) -> Option<String> {
+    match kind.strip_prefix("heading") {
+        Some("") => Some(name.to_owned()),
+        Some(more) if more.starts_with([':', ',']) => None,
+        _ => Some(short(name)),
+    }
+}
+
 /// Whether the level says a proven link.
 fn links(level: &str) -> bool {
     matches!(level, "exact" | "scoped" | "import")
@@ -211,6 +221,11 @@ impl Reader {
         let (name, rest) = token(row)?;
         let (lines, rest) = field(gap(rest)?);
         let (level, rest) = field(rest);
+        // In an outline the field is the definition's kind, which is read whole.
+        let outlined = defined(&name, level);
+        if self.view == "outline" && outlined.is_none() {
+            return Some(());
+        }
         let (level, reason) = level.split_once(", ").unwrap_or((level, ""));
         // `exact:1,2`: the line uses each of the definitions numbered
         let (level, which) = match level.split_once(':') {
@@ -245,7 +260,8 @@ impl Reader {
         let names = match (self.view.as_str(), self.rows) {
             // The name at an indirect user's line is the one it comes through.
             (_, Rows::Indirect) => via.map(|v| vec![short(&v)]).unwrap_or_default(),
-            ("uses" | "path" | "outline", _) => vec![short(&name)],
+            ("outline", _) => outlined.into_iter().collect(),
+            ("uses" | "path", _) => vec![short(&name)],
             // A drift row names the reference as written.
             ("drift", _) => vec![name],
             _ => self.asked(&path, &which),
@@ -385,11 +401,14 @@ impl Reader {
         let (kind, rest) = field(gap(rest)?);
         let (path, lines, _) = place(rest)?;
         let noise = noisy(kind, &path);
+        // A line that names nothing has no body either.
+        self.body = None;
+        let named = defined(&name, kind)?;
         self.listed.push((name.clone(), path.clone(), lines[0]));
         if self.heading {
             self.subjects.push(name.clone());
         }
-        self.claim(&path, lines[0], &short(&name), false, noise, line);
+        self.claim(&path, lines[0], &named, false, noise, line);
         self.body = Some(self.a.claims.len() - 1);
         Some(())
     }
