@@ -228,6 +228,12 @@ fn both_protocols() {
         for field in ["fresh_paths", "wait_ms"] {
             assert!(fields[field]["description"].is_string(), "{list}");
         }
+        // the two facts of the spec, and no order
+        assert_eq!(
+            tools[0]["description"],
+            "`users` and `impact` already include the text search for the name. An answer says when it is complete.",
+            "{list}"
+        );
         // without wait_ms the tool does not wait
         let said = fields["fresh_paths"]["description"].as_str().unwrap();
         assert!(said.contains("up to wait_ms"), "{said}");
@@ -5908,4 +5914,195 @@ fn explore_path_says_where_an_open_end_leads_when_more_may_run_there() {
         path.contains("\n  text, macro  src/lib.rs:4  ->src/lib.rs:2  pub fn by_macro("),
         "{path}"
     );
+}
+
+/// A definition that is too long is cut to its first lines, and the answer says which lines hold the rest.
+#[test]
+fn explore_cuts_a_long_definition_and_says_where_the_rest_is() {
+    let f = Fixture::new();
+    let lines: String = (1..=60).map(|i| format!("  step{i}();\n")).collect();
+    f.files(&[(
+        "a.ts",
+        &format!("export function long(a: number) {{\n{lines}}}\n"),
+    )]);
+    f.run("index");
+    let (_, answer) = f.explore("long", "");
+    assert!(
+        answer.contains("\n    1  export function long(a: number) {\n")
+            && answer.contains("\n    30    step29();\nthe rest of long: a.ts:31-62\n")
+            && !answer.contains("step30();"),
+        "{answer}"
+    );
+}
+
+/// Without a route, the open ends are counted and five are shown, those in the files nearest the goal first.
+#[test]
+fn explore_path_shows_the_five_open_ends_nearest_the_goal_by_file() {
+    let f = Fixture::new();
+    let calls: String = (1..=5).map(|i| format!("far{i}(a); ")).collect();
+    let imports: String = (1..=5)
+        .map(|i| format!("import {{ far{i} }} from \"./far{i}\";\n"))
+        .collect();
+    f.files(&[(
+        "src/start.ts",
+        &format!(
+            "{imports}import {{ near1 }} from \"./deep/near1\";\nimport {{ near2 }} from \"./deep/near2\";\n\
+             export function start(a: any) {{ {calls}near1(a); near2(a); }}\n"
+        ),
+    )]);
+    for i in 1..=5 {
+        let text = format!("export function far{i}(a: any) {{ a.stop(); }}\n");
+        f.files(&[(&format!("src/far{i}.ts"), &text)]);
+    }
+    for i in 1..=2 {
+        let text = format!("export function near{i}(a: any) {{ a.stop(); }}\n");
+        f.files(&[(&format!("src/deep/near{i}.ts"), &text)]);
+    }
+    f.files(&[("src/deep/goal.ts", "export function goal() {}\n")]);
+    f.run("index");
+    let (_, path) = f.explore("start -> goal", "path");
+    let rows: Vec<&str> = (path.split_once("\n7 open ends, nearest first:\n"))
+        .map_or(vec![], |(_, rows)| rows.lines().collect());
+    let files = ["deep/near1", "deep/near2", "far1", "far2", "far3"];
+    assert_eq!(rows.len(), 5, "{path}");
+    for (row, file) in rows.iter().zip(files) {
+        let start = format!("  text, unknown receiver  src/{file}.ts:1  export function ");
+        assert!(row.starts_with(&start), "{path}");
+    }
+}
+
+/// Without a view an answer may be three times as long as with one.
+#[test]
+fn explore_without_a_view_takes_up_to_12000_characters() {
+    let f = Fixture::new();
+    f.files(&[("a.ts", "export function shared() {}\n")]);
+    let users: String = (0..200)
+        .map(|i| {
+            format!("export function a_user_with_a_rather_long_name_{i:03}() {{ shared(); }}\n")
+        })
+        .collect();
+    f.files(&[(
+        "b.ts",
+        &format!("import {{ shared }} from \"./a\";\n{users}"),
+    )]);
+    f.run("index");
+    let (_, answer) = f.explore("shared", "");
+    let length = answer.chars().count();
+    assert!((8000..=12_000).contains(&length), "{length}: {answer}");
+    let (_, answer) = f.explore("shared", "users");
+    assert!(answer.chars().count() <= 4000, "{answer}");
+}
+
+/// Past the budget, `uses` drops source lines and then places from the end, and says how many; a place it shows keeps
+/// the name of what is used.
+#[test]
+fn explore_uses_past_its_budget_drops_source_lines_then_places_and_counts_them() {
+    let f = Fixture::new();
+    let used: String = (0..300)
+        .map(|i| format!("export function used{i:03}() {{}}\n"))
+        .collect();
+    let calls: String = (0..300).map(|i| format!("  used{i:03}();\n")).collect();
+    f.files(&[(
+        "a.ts",
+        &format!("{used}export function all() {{\n{calls}}}\n"),
+    )]);
+    f.run("index");
+    let (_, answer) = f.explore("all", "uses");
+    assert!(answer.chars().count() <= 4000, "{answer}");
+    assert!(
+        answer.contains("\ncut: dropped source lines, further rows; "),
+        "{answer}"
+    );
+    let rows: Vec<&str> = answer.lines().filter(|l| l.starts_with("  used")).collect();
+    for (i, row) in rows.iter().enumerate() {
+        let start = format!("  used{i:03}  {}  exact  ->a.ts:{}", 302 + i, i + 1);
+        assert_eq!(*row, start, "{answer}");
+    }
+    let omitted = format!("\nomitted {} uses, 0 other lines\n", 300 - rows.len());
+    assert!(!rows.is_empty() && answer.contains(&omitted), "{answer}");
+}
+
+/// Words are matched against the parts of names: code before tests, a rare word over a common one, and of two that
+/// match the same the one that other files link to.
+#[test]
+fn explore_orders_word_matches_by_role_rarity_and_links() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "src/a.ts",
+            "export function parseAlpha() {}\nexport function parseBeta() {}\nexport function parseGamma() {}\n\
+             export function drawWidget() {}\n",
+        ),
+        (
+            "src/b.ts",
+            "import { parseBeta } from \"./a\";\nexport function start() { parseBeta(); }\n",
+        ),
+        ("tests/c.ts", "export function parseWidget() {}\n"),
+    ]);
+    f.run("index");
+    let (_, answer) = f.explore("parse widget", "");
+    let at = |name: &str| answer.find(&format!("\n{name}  function  "));
+    let order = [
+        "drawWidget",
+        "parseBeta",
+        "parseAlpha",
+        "parseGamma",
+        "parseWidget",
+    ];
+    let places: Vec<Option<usize>> = order.iter().map(|name| at(name)).collect();
+    assert!(
+        places.iter().all(Option::is_some) && places.is_sorted(),
+        "{places:?}\n{answer}"
+    );
+}
+
+/// A name in another case than its definition reaches no definition: it is answered from the text.
+#[test]
+fn explore_answers_a_name_in_another_case_from_the_text() {
+    let f = Fixture::new();
+    f.files(&[(
+        "a.ts",
+        "export function apiKey() {}\nexport const k = process.env.APIKEY;\n",
+    )]);
+    f.run("index");
+    for view in ["", "users"] {
+        let (code, answer) = f.explore("APIKEY", view);
+        assert_eq!(code, 0, "{answer}");
+        assert!(
+            answer.contains("\nno definition of APIKEY") && answer.contains("process.env.APIKEY;"),
+            "{view}: {answer}"
+        );
+        assert!(!answer.contains("apiKey  function"), "{view}: {answer}");
+    }
+}
+
+/// `name()` asks for what `name` asks for.
+#[test]
+fn explore_takes_a_name_with_parentheses() {
+    let f = Fixture::new();
+    f.files(&[(
+        "a.ts",
+        "export function target() {}\nexport class S { run() { target(); } }\n\
+         export function start() { target(); }\n",
+    )]);
+    f.run("index");
+    let body = |text: &str| text.split_once('\n').map(|(_, body)| body.to_owned());
+    for (bare, called, view) in [
+        ("target", "target()", ""),
+        ("target", "target()", "users"),
+        ("target", "target()", "impact"),
+        ("start", "start()", "uses"),
+        ("start -> target", "start() -> target()", "path"),
+        ("S::run", "S::run()", ""),
+        ("S.run", "S.run()", "uses"),
+        ("a.ts:target", "a.ts:target()", "users"),
+    ] {
+        let (code, answer) = f.explore(bare, view);
+        let (with, said) = f.explore(called, view);
+        assert_eq!(
+            (code, body(&answer)),
+            (with, body(&said)),
+            "{called} {view}: {said}"
+        );
+    }
 }
