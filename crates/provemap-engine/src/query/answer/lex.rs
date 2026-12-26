@@ -67,7 +67,9 @@ fn spelled(written: &str) -> Cow<'_, str> {
         let escape = r"\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r\n|[\r\n\u{2028}\u{2029}])|([^bfnrtvux0-9]))";
         Regex::new(escape).unwrap()
     });
-    ESCAPE.replace_all(written.trim_matches(['"', '\'']), |found: &Captures| {
+    let quoted = |quote| written.strip_prefix(quote)?.strip_suffix(quote);
+    let name = quoted('"').or_else(|| quoted('\'')).unwrap_or(written);
+    ESCAPE.replace_all(name, |found: &Captures| {
         match (found.get(1).or(found.get(2)).or(found.get(3)), found.get(5)) {
             (Some(hex), _) => u32::from_str_radix(hex.as_str(), 16)
                 .ok()

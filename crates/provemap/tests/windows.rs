@@ -4460,6 +4460,19 @@ fn explore_path_reads_a_constructor_name_written_with_escapes() {
             false,
         ),
         ("Hidden", "#constructor() { hidden(); }", "hidden", false),
+        // only the two quotes around a name are not of it
+        (
+            "Tail",
+            r#""\u0063onstructor'"() { tail(); }"#,
+            "tail",
+            false,
+        ),
+        (
+            "Head",
+            r#"'"\u0063onstructor'() { head(); }"#,
+            "head",
+            false,
+        ),
         (
             "Other",
             r#""\u0064onstructor"() { other(); }"#,
