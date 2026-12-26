@@ -973,6 +973,31 @@ fn explore_impact_looks_through_no_more_of_the_programs_past_the_cap_than_its_bo
     );
 }
 
+/// What is past the cap is read under one bound for an answer, a file the index has not taken in like one it recorded.
+#[test]
+fn explore_users_reads_no_more_of_the_files_past_the_cap_than_its_bound() {
+    let f = Fixture::new();
+    f.files(&[("a.ts", "export function goal() {}\n")]);
+    f.run("index");
+    // 27 MiB each: four fit the bound of 128 MiB together and the fifth does not
+    let big = ("x".repeat(1022) + "\n\n").repeat(27 << 10) + "`goal`\n";
+    for name in ["a.md", "b.md", "c.md", "d.md", "e.md"] {
+        f.files(&[(name, &big)]);
+    }
+    for indexed in [false, true] {
+        if indexed {
+            f.run("index");
+        }
+        let (_, users) = f.explore("goal", "users");
+        for name in ["a.md", "b.md", "c.md", "d.md"] {
+            assert!(users.contains(&format!("{name}:")), "{indexed}: {users}");
+        }
+        assert!(!users.contains("e.md:"), "{indexed}: {users}");
+        assert!(users.contains("not read (too_large)"), "{indexed}: {users}");
+        assert!(users.contains("\nNOT complete"), "{indexed}: {users}");
+    }
+}
+
 impl Fixture {
     /// Writes files of the repository, with the directories they are in.
     fn files(&self, files: &[(&str, &str)]) {

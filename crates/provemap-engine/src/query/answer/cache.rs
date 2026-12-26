@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Decoded text kept in memory; past it a file is read for one answer and not kept.
 const MOST_BYTES: usize = 128 << 20;
 /// Code and documents past the indexing size cap are still read as text, up to this many times the cap.
-const LARGE_TIMES: u64 = 8;
+pub(super) const LARGE_TIMES: u64 = 8;
 const RACY_NS: i64 = 2_000_000_000;
 
 #[derive(Debug, Default)]

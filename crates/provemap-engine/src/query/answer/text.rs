@@ -63,6 +63,8 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
     // read as the next index will have it recorded
     let mut wanted: Vec<(String, Option<Info>, bool)> = vec![];
     let mut past_cap = vec![];
+    // the code and documents past the indexing cap that can be read as text, new and recorded alike
+    let mut big: Vec<&str> = vec![];
     for path in (files.admitted.iter()).filter(|path| !known.contains(path.as_str())) {
         match super::disk::refused(root, path) {
             Some(why @ "too_large") => past_cap.push((path.clone(), why.to_owned())),
@@ -74,7 +76,10 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
         let quoted = role::quotable(owners.language(path));
         match reason.as_str() {
             // Code and documents past the indexing cap are still text; one that is small now has changed.
-            "too_large" if quoted => wanted.push((path.clone(), None, !within_cap(root, path))),
+            "too_large" if quoted && within_cap(root, path) => {
+                wanted.push((path.clone(), None, false));
+            }
+            "too_large" if quoted => big.push(path),
             // skipped then for holding no text, or for not being there: read again, but not while the indexer's own
             // test still says binary
             "binary" | "missing" if quoted || is_source(path) => {
@@ -97,6 +102,26 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
             _ => {}
         }
     }
+    // under one bound for the answer, in path order, so that a file the index takes in changes no choice
+    big.sort_unstable();
+    let max = crate::settings::get().graph.inputs.max_file_bytes;
+    let mut left = SEARCHED;
+    for path in big {
+        match std::fs::symlink_metadata(root.path().join(path)) {
+            // one past what is read at all is refused by the load, and takes nothing of the bound
+            Ok(file) if file.len() <= max.saturating_mul(super::cache::LARGE_TIMES) => {
+                if let Some(rest) = left.checked_sub(file.len()) {
+                    left = rest;
+                    wanted.push((path.to_owned(), None, true));
+                } else {
+                    found.large.push(path.to_owned());
+                    found.warnings.unread(path, "too_large");
+                }
+            }
+            _ => wanted.push((path.to_owned(), None, true)),
+        }
+    }
+    found.read_past_cap = SEARCHED - left;
     wanted.extend(
         stored
             .iter()
@@ -723,7 +748,7 @@ fn named<'t, 'n: 't>(
     words.chain(others)
 }
 
-/// The most of a program past the size cap that a name is looked for in.
+/// The most of the files past the size cap that one answer reads.
 const SEARCHED: u64 = 128 << 20;
 
 /// Splits the functions on the way of an impact walk that have no linked user: `no user` when the only lines that
@@ -766,7 +791,7 @@ pub(super) fn ends(files: &mut Files, lone: Vec<Key>, found: &mut Places) -> Res
     let mut past_cap = HashSet::new();
     if !ends.is_empty() {
         let root = files.root;
-        let mut left = SEARCHED;
+        let mut left = SEARCHED.saturating_sub(found.read_past_cap);
         let fits: Vec<(&String, u64)> = (found.large.iter())
             .filter_map(|path| {
                 let size = std::fs::symlink_metadata(root.path().join(path))
