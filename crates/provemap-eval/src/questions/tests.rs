@@ -1835,6 +1835,42 @@ fn indirect_users_mentions_counted_names_and_refusals_read() {
     assert!(text(refused).claims.is_empty());
 }
 
+/// A heading is the text of a document line: what stands before a `.` or a `:` in it is part of its name.
+#[test]
+fn an_outline_heading_is_graded_by_its_whole_text() {
+    use Verdict::{Correct as C, Wrong as W};
+    // the name as the row writes it, the row's kind, the fact's symbol, the verdict
+    let cases = [
+        ("Usage", "heading", "Usage", C),
+        ("v1.2", "heading", "v1.2", C),
+        ("\"Step 1. Set up\"", "heading", "Step 1. Set up", C),
+        ("\"Note: usage\"", "heading", "Note: usage", C),
+        ("\"The \\\"a.b\\\" key\"", "heading", "The \"a.b\" key", C),
+        // another heading that ends as the asked one does
+        ("Old.Setup", "heading", "Setup", W),
+        ("Old::Setup", "heading", "Setup", W),
+        ("\"Old. Set up\"", "heading", " Set up", W),
+        // a name of code stays known by its last segment
+        ("Type::open", "fn", "open", C),
+        ("Type.open", "method", "open", C),
+    ];
+    let differ: Vec<String> = cases
+        .iter()
+        .filter_map(|&(name, kind, symbol, want)| {
+            let fact = format!(
+                "fact = [ {{ at = [\"d.md:3\"], symbol = {} }} ]",
+                json!(symbol)
+            );
+            let row = format!(
+                "explore d.md view=outline  graph 1, current\nd.md\n  {name}  3  {kind}  source\n"
+            );
+            let got = score(&small("outline", "", &fact), &text(&row)).verdict;
+            (got != want).then(|| format!("{name} as {symbol}: {got:?}, not {want:?}"))
+        })
+        .collect();
+    assert_eq!(differ, Vec::<String>::new());
+}
+
 /// A question of the given view, with `total` uses or none, over the given facts.
 /// The blocks of an answer without a view, those of the routes past five, and a row for several of the definitions.
 #[test]

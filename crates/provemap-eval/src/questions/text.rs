@@ -245,6 +245,8 @@ impl Reader {
         let names = match (self.view.as_str(), self.rows) {
             // The name at an indirect user's line is the one it comes through.
             (_, Rows::Indirect) => via.map(|v| vec![short(&v)]).unwrap_or_default(),
+            // A heading is the text of a document line: its punctuation qualifies nothing.
+            ("outline", _) if level == "heading" => vec![name],
             ("uses" | "path" | "outline", _) => vec![short(&name)],
             // A drift row names the reference as written.
             ("drift", _) => vec![name],
