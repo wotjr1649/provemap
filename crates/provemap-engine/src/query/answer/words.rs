@@ -1,7 +1,7 @@
 //! A query that names nothing is matched word by word against the names of definitions, the headings and, at half
 //! weight, the file names (spec 0003, "Words").
 
-use super::free::{BODIES, Bodies, LINKS, NO_USER, among, reach, users};
+use super::free::{BODIES, Bodies, LINKS, NO_LINK, NO_USER, among, reach, users};
 use super::places::{offset, rank, role_at};
 use super::source::{Files, Warnings};
 use super::subject;
@@ -305,11 +305,35 @@ pub(super) fn answer(
     }
     // what the lines of the definitions and the warnings leave of the budget: first the users, then the bodies
     let length = |s: &str| s.chars().count() + 1;
+    // behind the files, a statement that there is none takes a line more
+    let behind = !text
+        .lines()
+        .next()
+        .is_some_and(|l| l.ends_with(", current"));
+    let no_link = named.len() > 1 && links.is_empty();
+    // what the section of the links says beside its rows
+    let heads = if no_link {
+        length(NO_LINK) + render::qualifier_room(behind, NO_LINK)
+    } else if links.is_empty() {
+        0
+    } else {
+        length("links among them:") + length("999 more links")
+    };
     let mut left = budget.saturating_sub(
-        length(&text) + length(&warned) + listed.iter().map(|l| length(&l.0)).sum::<usize>(),
+        length(&text)
+            + length(&warned)
+            + if none {
+                render::qualifier_room(behind, NO_USER)
+            } else {
+                0
+            }
+            + heads
+            + listed.iter().map(|l| length(&l.0)).sum::<usize>(),
     );
     let mut taken = |lines: &[String]| {
-        let takes: usize = lines.iter().map(|l| length(l)).sum();
+        let takes: usize = (lines.iter())
+            .map(|l| length(l) + render::qualifier_room(behind, l))
+            .sum();
         let fits = takes <= left;
         if fits {
             left -= takes;
@@ -337,8 +361,8 @@ pub(super) fn answer(
             let rest = render::plural(links.len() - linked, "link");
             let _ = writeln!(text, "{}", rest.replacen(' ', " more ", 1));
         }
-    } else if named.len() > 1 && links.is_empty() {
-        let _ = writeln!(text, "no link among them");
+    } else if no_link {
+        let _ = writeln!(text, "{NO_LINK}");
     }
     for line in users.into_iter().flatten() {
         let _ = writeln!(text, "{line}");

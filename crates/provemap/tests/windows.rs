@@ -6106,3 +6106,85 @@ fn explore_takes_a_name_with_parentheses() {
         );
     }
 }
+
+/// Where the graph is behind the files every statement that there is none takes a line more: the budget holds those
+/// lines, so that none of them costs the end of the answer and its warnings.
+#[test]
+fn explore_behind_the_files_keeps_the_end_of_a_full_answer() {
+    let f = Fixture::new();
+    f.files(&[
+        ("a.ts", "export function shared() {}\n"),
+        ("c.ts", "export function shared() {}\n"),
+    ]);
+    // users in files that change after the index: their links are not read, and a line of the answer names them
+    let late: Vec<String> = (0..4)
+        .map(|i| format!("late_{i}_{}.ts", "l".repeat(40)))
+        .collect();
+    for name in &late {
+        f.files(&[(
+            name.as_str(),
+            "import { shared } from \"./a\";\nshared();\n",
+        )]);
+    }
+    let users: String = (0..400)
+        .map(|i| format!("export function u{i:03}() {{ shared(); }}\n"))
+        .collect();
+    f.files(&[(
+        "b.ts",
+        &format!("import {{ shared }} from \"./a\";\n{users}"),
+    )]);
+    f.run("index");
+    for name in &late {
+        f.files(&[(
+            name.as_str(),
+            "import { shared } from \"./a\";\nshared(); shared();\n",
+        )]);
+    }
+    let (_, answer) = f.explore("shared", "");
+    assert!(answer.chars().count() <= 12_000, "{answer}");
+    for kept in [
+        "\nno link among them\nNOT complete, the index is behind the files\n",
+        "\nreached through them: 0 definitions by proven links\nNOT complete, the index is behind the files\n",
+        "\nnot answered for late_0_",
+        "\nchanged since indexed: late_0_",
+    ] {
+        assert!(answer.contains(kept), "{kept}: {answer}");
+    }
+    assert!(!answer.contains("everything below"), "{answer}");
+}
+
+/// The heads of the sections of an answer by words are part of its budget: whatever is left of it, a full answer drops
+/// parts it can spare and is not cut from its end.
+#[test]
+fn explore_by_words_is_not_cut_from_its_end_by_its_heads() {
+    let f = Fixture::new();
+    let long = "a".repeat(825);
+    let mut code: String = (0..10)
+        .map(|i| {
+            format!(
+                "export function parse_widget_{i}() {{ parse_widget_{}(); }}\n",
+                (i + 1) % 10
+            )
+        })
+        .collect();
+    for i in 0..10 {
+        for j in 0..12 {
+            code += &format!("export function c{i}_{j}_{long}() {{ parse_widget_{i}(); }}\n");
+        }
+    }
+    f.files(&[("a.ts", &code)]);
+    f.run("index");
+    // the query is written twice above the list, so each letter more leaves two fewer of the budget to the rest
+    for n in 1..=120 {
+        let query = format!("parse widget {}", "q".repeat(n));
+        let (_, answer) = f.explore(&query, "");
+        assert!(
+            answer.contains("\nlinks among them:\n") && !answer.contains("everything below"),
+            "{n}: {} {answer}",
+            answer.chars().count()
+        );
+        if n == 1 {
+            eprintln!("LENGTH {} {answer}", answer.chars().count());
+        }
+    }
+}

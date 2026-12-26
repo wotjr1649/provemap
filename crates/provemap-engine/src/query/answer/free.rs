@@ -175,6 +175,9 @@ fn starting_with(c: &Connection, name: &str) -> Result<Vec<Def>> {
     Ok(defs)
 }
 
+/// What an answer without a view says where none of the definitions it lists uses another.
+pub(super) const NO_LINK: &str = "no link among them";
+
 /// What an answer without a view says where it names a definition and no user of it.
 pub(super) const NO_USER: &str =
     "no user listed; view=users of a name lists the lines that are not linked";
@@ -308,15 +311,26 @@ pub(super) fn overview(
         let line = subject::line(files, def, &mut found.warnings)?;
         used.push(format!("{line}  {level}"));
     }
-    let mut warned = String::new();
+    let mut warned = views::not_answered(unread);
     for line in render::warning_lines(&found.warnings, |_| false, true) {
         let _ = writeln!(warned, "{line}");
     }
 
-    let length = |line: &String| line.chars().count() + 1;
     let head = header(found.warnings.stale);
+    // behind the files, a statement that there is none takes a line more
+    let behind = !head.trim_end().ends_with(", current");
+    let length =
+        |line: &String| line.chars().count() + 1 + render::qualifier_room(behind, line.as_str());
+    let no_link = subject.defs.len() > 1 && links.is_empty();
+    let stated = [
+        no_link.then_some(NO_LINK),
+        users.is_empty().then_some(NO_USER),
+    ];
     let must: usize = definitions.iter().map(|d| length(&d.0)).sum::<usize>()
-        + notes.iter().chain(&also).map(length).sum::<usize>();
+        + notes.iter().chain(&also).map(length).sum::<usize>()
+        + (stated.into_iter().flatten())
+            .map(|line| render::qualifier_room(behind, line))
+            .sum::<usize>();
     // room for the heads of the sections and the lines that say what was left out
     let mut left =
         budget.saturating_sub(head.chars().count() + warned.chars().count() + must + 300);
@@ -365,8 +379,8 @@ pub(super) fn overview(
             let rest = render::plural(links.len() - linked, "link");
             line(&rest.replacen(' ', " more ", 1));
         }
-    } else if subject.defs.len() > 1 && links.is_empty() {
-        line("no link among them");
+    } else if no_link {
+        line(NO_LINK);
     }
     if let (Some((_, rows)), Some(Some((head, kept)))) = (&reached, reaching) {
         line(head);
@@ -389,7 +403,6 @@ pub(super) fn overview(
     } else {
         line(NO_USER);
     }
-    text += &views::not_answered(unread);
     text += &warned;
     let mut dropped = vec![];
     if unshown {
