@@ -335,7 +335,8 @@ pub fn load(dir: &Path, more: &[std::path::PathBuf]) -> Result<Vec<Suite>> {
     for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let p = entry?.path();
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        if name.ends_with(".toml") && name != "baseline.toml" && name != "cost.toml" {
+        if name.ends_with(".toml") && !["baseline.toml", "cost.toml", "floor.toml"].contains(&name)
+        {
             paths.push(p);
         }
     }

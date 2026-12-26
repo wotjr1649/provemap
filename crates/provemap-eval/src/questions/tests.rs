@@ -1154,6 +1154,7 @@ fn an_error_that_could_quote_an_unseen_question_is_not_shown() {
         bin: "provemap".into(),
         corpora: root.join("eval/corpora.toml"),
         step: None,
+        not_worse_than: None,
         record: None,
         detail,
     };

@@ -1,5 +1,6 @@
 //! `questions`: the question suite of change 0003 (spec G1) against a provemap binary.
 
+mod floor;
 mod score;
 mod suite;
 mod text;
@@ -39,6 +40,10 @@ pub struct Options {
     /// Exit with a failure unless the threshold of this step is met. Without it the run is a baseline.
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=2))]
     step: Option<u8>,
+    /// Exit with a failure where a recorded or added question scores below this record, which `--record` wrote, or is
+    /// missing from it or from the run.
+    #[arg(long, value_name = "RECORD", conflicts_with = "step")]
+    not_worse_than: Option<PathBuf>,
     /// Write the verdicts, with what they are bound to, to this file: the baseline, or the record of a step.
     #[arg(long)]
     record: Option<PathBuf>,
@@ -291,6 +296,7 @@ pub fn provenance(bin: &Path) -> Result<String> {
         "eval/questions",
         ":(exclude)eval/questions/baseline.toml",
         ":(exclude)eval/questions/cost.toml",
+        ":(exclude)eval/questions/floor.toml",
     ];
     let commit = output(
         "git",
@@ -426,6 +432,8 @@ pub fn run(o: &Options) -> Result<()> {
             lacks.join(", ")
         );
     }
+    // read before the trees are asked, and before `--record` writes
+    let floor = o.not_worse_than.as_deref().map(floor::load).transpose()?;
     let bin = std::path::absolute(&o.bin)?;
     let mut rows = Vec::new();
     for suite in &suites {
@@ -456,7 +464,17 @@ pub fn run(o: &Options) -> Result<()> {
         }
     }
     let Some((step, why)) = judged else {
-        println!("BASELINE (not a pass)");
+        let Some(floor) = floor else {
+            println!("BASELINE (not a pass)");
+            return Ok(());
+        };
+        let marks = rows
+            .iter()
+            .map(|r| (r.q.id.as_str(), r.q.group.as_str(), r.score.verdict));
+        let (report, passed) = floor.compare(marks);
+        print!("{report}");
+        ensure!(passed, "a question scores below the record, or is missing");
+        println!("no question scores below the record");
         return Ok(());
     };
     ensure!(why.is_empty(), "step {step} is not met: {}", why.join(", "));
