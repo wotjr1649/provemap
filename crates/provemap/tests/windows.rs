@@ -4641,18 +4641,31 @@ fn explore_path_runs_a_function_in_a_field_value_only_below_a_call() {
     ];
     // of TypeScript only: JavaScript gives a method of such a literal the class for its parent and the field no lines
     let accessors = [
-        ("Spreads", "p = { ...{ get spread() { return goal(); } } };", true),
+        (
+            "Spreads",
+            "p = { ...{ get spread() { return goal(); } } };",
+            true,
+        ),
         ("Read", "p = { get read() { return goal(); } }.read;", true),
-        ("Indexed", "p = ({ get indexed() { return goal(); } })['indexed'];", true),
+        (
+            "Indexed",
+            "p = ({ get indexed() { return goal(); } })['indexed'];",
+            true,
+        ),
     ];
     let typed: Vec<_> = script.iter().chain(&accessors).copied().collect();
     let markup = [
-        ("Handler", "node = <button onClick={() => goal()} />;", false),
+        (
+            "Handler",
+            "node = <button onClick={() => goal()} />;",
+            false,
+        ),
         ("Child", "node = <div>{() => goal()}</div>;", false),
         ("Attribute", "node = <button value={goal()} />;", true),
     ];
     let text = |classes: &[(&str, &str, bool)]| -> String {
-        let mut text = "export function goal() {}\nlet assigned;\nfunction tag(s, f) {}\n".to_owned();
+        let mut text =
+            "export function goal() {}\nlet assigned;\nfunction tag(s, f) {}\n".to_owned();
         for (class, field, _) in classes {
             text += &format!(
                 "export class {class} {{ {field} }}\nexport function mk{class}() {{ new {class}(); }}\n"
@@ -4661,9 +4674,19 @@ fn explore_path_runs_a_function_in_a_field_value_only_below_a_call() {
         text
     };
     let (code, plain, page) = (text(&typed), text(&script), text(&markup));
-    f.files(&[("a.ts", &code), ("b.js", &plain), ("c.tsx", &page), ("d.jsx", &page)]);
+    f.files(&[
+        ("a.ts", &code),
+        ("b.js", &plain),
+        ("c.tsx", &page),
+        ("d.jsx", &page),
+    ]);
     f.run("index");
-    let asked = [("a.ts", &typed[..]), ("b.js", &script[..]), ("c.tsx", &markup[..]), ("d.jsx", &markup[..])];
+    let asked = [
+        ("a.ts", &typed[..]),
+        ("b.js", &script[..]),
+        ("c.tsx", &markup[..]),
+        ("d.jsx", &markup[..]),
+    ];
     for (file, classes) in asked {
         for &(class, _, runs) in classes {
             let query = format!("{file}:mk{class} -> {file}:goal");
