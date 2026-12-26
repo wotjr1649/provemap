@@ -66,6 +66,8 @@ struct Known {
     /// Of a definition a call leads to: whether it is a local, and why what a use of it runs is not all in its text.
     local: HashMap<Key, bool>,
     short: HashMap<(Key, bool), Option<&'static str>>,
+    /// Whether a symbol of a name is one of a kind: the same few names are asked about at thousands of sites.
+    has: HashMap<(String, &'static str), bool>,
     /// Whether open ends are still wanted: none is once a chain has reached B, and finding them reads much.
     listing: bool,
 }
@@ -93,6 +95,16 @@ impl Known {
         };
         self.short.insert(asked, short);
         Ok(short)
+    }
+
+    fn has(&mut self, c: &Connection, name: &str, which: &'static str) -> Result<bool> {
+        let asked = (name.to_owned(), which);
+        if let Some(&has) = self.has.get(&asked) {
+            return Ok(has);
+        }
+        let has = has(c, name, which)?;
+        self.has.insert(asked, has);
+        Ok(has)
     }
 }
 
@@ -339,7 +351,7 @@ fn out_of(
             // a macro of the repository that no rule reaches, written `name!`
             let invoked = !call
                 && written_after(files, &edge.path, edge.end, &["!"])?
-                && has(c, &name, "kind = 'macro' OR attributes LIKE '%proc_macro%'")?;
+                && known.has(c, &name, "kind = 'macro' OR attributes LIKE '%proc_macro%'")?;
             let open_end = invoked
                 || match edge.reason.as_deref() {
                     // what leaves the repository does not lead to B
@@ -348,7 +360,7 @@ fn out_of(
                     // function of it, is not
                     Some("external") => {
                         let path = qualifier.unwrap_or_default();
-                        (call || has(c, &name, "kind IN ('fn', 'function', 'method')")?)
+                        (call || known.has(c, &name, "kind IN ('fn', 'function', 'method')")?)
                             && stays(c, &edge.path, &path, &name, inside)?
                     }
                     // among the tokens of a macro a name is stored as a reference, whatever it does there
