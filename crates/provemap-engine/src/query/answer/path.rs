@@ -59,6 +59,43 @@ struct Node {
     links: Vec<Link>,
 }
 
+/// What a walk asks of the graph once for a whole answer.
+#[derive(Default)]
+struct Known {
+    owners: Owners,
+    /// Of a definition a call leads to: whether it is a local, and why what a use of it runs is not all in its text.
+    local: HashMap<Key, bool>,
+    short: HashMap<(Key, bool), Option<&'static str>>,
+    /// Whether open ends are still wanted: none is once a chain has reached B, and finding them reads much.
+    listing: bool,
+}
+
+impl Known {
+    fn is_local(&mut self, c: &Connection, key: &Key) -> Result<bool> {
+        if let Some(&local) = self.local.get(key) {
+            return Ok(local);
+        }
+        let local = is_local(c, key)?;
+        self.local.insert(key.clone(), local);
+        Ok(local)
+    }
+
+    fn short(&mut self, files: &mut Files, to: &Key, call: bool) -> Result<Option<&'static str>> {
+        let asked = (to.clone(), call);
+        if let Some(&short) = self.short.get(&asked) {
+            return Ok(short);
+        }
+        // an import, or a constant taken apart of one, is walked no further, so what it stands for is open
+        let short = if is_binding(&to.kind) || taken_apart(files, to)? {
+            Some("import not proven")
+        } else {
+            beyond(files.c, to, call)?
+        };
+        self.short.insert(asked, short);
+        Ok(short)
+    }
+}
+
 pub(super) enum Found {
     /// The first routes, and how many there are: of each its hops, the goal it names where it has none, and its rows.
     Routes {
@@ -84,7 +121,7 @@ pub(super) fn find(
     let mut open = vec![];
     let sought: HashSet<&str> = to.defs.iter().map(|d| d.name.as_str()).collect();
     let inside = inside(files)?;
-    let mut owners = Owners::default();
+    let mut known = Known::default();
     let asked = starts.len();
     for (start, _) in starts.clone() {
         // what is asked from may itself run what is not in its text
@@ -116,7 +153,8 @@ pub(super) fn find(
     while !frontier.is_empty() && shortest.is_none_or(|s| hops < s + LONGER) {
         let mut next = vec![];
         for at in frontier {
-            let (links, ends) = out_of(files, &mut owners, &at, hops, &sought, &inside, warnings)?;
+            known.listing = shortest.is_none();
+            let (links, ends) = out_of(files, &mut known, &at, hops, &sought, &inside, warnings)?;
             open.extend(ends);
             for link in &links {
                 if goals.contains(&link.to.0) {
@@ -182,7 +220,7 @@ const HOLDERS: [&str; 9] = [
 /// The links and open calls of one definition; of a function, those of the functions written inside it included.
 fn out_of(
     files: &mut Files,
-    owners: &mut Owners,
+    known: &mut Known,
     (key, part): &At,
     hops: usize,
     sought: &HashSet<&str>,
@@ -214,10 +252,11 @@ fn out_of(
         }
     };
     let edges = if HOLDERS.contains(&key.kind.as_str()) {
-        owned(c, owners, key)?
+        owned(c, &mut known.owners, key)?
     } else {
         super::uses::within(c, key)?
     };
+    let (mut targets_at, mut names_at) = read_sites(c, &edges)?;
     let language = &doc.info.language;
     let script = matches!(language.as_str(), "typescript" | "javascript");
     // what defining a class or a field of TypeScript or JavaScript ran, a chain that comes to it does not run; one that
@@ -286,8 +325,15 @@ fn out_of(
         let call = extends
             || written
             || matches!(edge.kind.as_str(), "calls" | "proc_call" | "function_call");
-        let targets = edge_targets(c, &edge)?;
-        let (name, qualifier) = site(c, &edge)?;
+        let at = (edge.start, edge.end, edge.site_kind.clone());
+        let targets = targets_at.remove(&at).unwrap_or_default();
+        // what is linked to nothing is an open end or nothing
+        if targets.is_empty() && !known.listing {
+            continue;
+        }
+        let (name, qualifier) = names_at
+            .remove(&at)
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         let names_goal = sought.contains(name.as_str());
         if targets.is_empty() {
             // a macro of the repository that no rule reaches, written `name!`
@@ -329,7 +375,7 @@ fn out_of(
         }
         let mut local = true;
         for to in &targets {
-            local &= is_local(c, to)?;
+            local &= known.is_local(c, to)?;
         }
         // a parameter or a variable that is called, or extended, holds what was put in it
         if local && (extends || matches!(edge.kind.as_str(), "calls" | "function_call")) {
@@ -342,19 +388,18 @@ fn out_of(
             });
             continue;
         }
-        // A link that may miss what it does not name is followed and is an open end too. An import, or a constant taken
-        // apart of one, is walked no further, so what it stands for is open as well.
-        let mut unsure = if edge.status != "resolved" {
+        // A link that may miss what it does not name is followed and is an open end too, as is one to what does not hold
+        // all it runs.
+        let mut unsure = if edge.status != "resolved" && known.listing {
             left_open(language, edge.reason.as_deref(), &targets)
         } else {
             None
         };
-        for to in &targets {
-            if unsure.is_none() && (is_binding(&to.kind) || taken_apart(files, to)?) {
-                unsure = Some("import not proven");
-            }
-            if unsure.is_none() {
-                unsure = beyond(c, to, call)?;
+        if known.listing {
+            for to in &targets {
+                if unsure.is_none() {
+                    unsure = known.short(files, to, call)?;
+                }
             }
         }
         let mut targets = targets;
@@ -374,7 +419,9 @@ fn out_of(
             }
             reached.push((to, Part::Whole));
         }
-        if let Some(reason) = unsure {
+        if let Some(reason) = unsure
+            && known.listing
+        {
             open.push(Open {
                 path: edge.path.clone(),
                 start: Some(edge.start),
@@ -385,7 +432,7 @@ fn out_of(
         }
         for (to, part) in reached {
             // a definition that calls itself is a way to itself
-            if !is_local(c, &to)? {
+            if !known.is_local(c, &to)? {
                 // what a class extends is a way on of its own, which only the lines that make one lead to
                 let made = call && to.kind == "class";
                 for part in [part].into_iter().chain(made.then_some(Part::Heritage)) {
@@ -662,15 +709,45 @@ fn constructed(files: &mut Files, class: &Key) -> Result<Vec<At>> {
     Ok(members)
 }
 
-/// The name of the site of an edge, and the path written before it.
-fn site(c: &Connection, edge: &EdgeRow) -> Result<(String, Option<String>)> {
-    Ok(c.prepare_cached(
-        "SELECT name, qualifier FROM sites WHERE path = ?1 AND start = ?2 AND end = ?3 AND kind = ?4",
-    )?
-    .query_row(
-        params![edge.path, edge.start, edge.end, edge.site_kind],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?)
+/// Where a site is in its file.
+type Site = (i64, i64, String);
+type Targets = HashMap<Site, Vec<Key>>;
+/// The name of a site, and the path written before it.
+type Names = HashMap<Site, (String, Option<String>)>;
+
+/// The targets and the names of the sites of `edges`, which are of one file and in site order: two reads for them all,
+/// not two for each.
+fn read_sites(c: &Connection, edges: &[EdgeRow]) -> Result<(Targets, Names)> {
+    let (mut targets, mut names) = (Targets::new(), Names::new());
+    let Some((first, last)) = edges.first().zip(edges.last()) else {
+        return Ok((targets, names));
+    };
+    let mut statement = c.prepare_cached(
+        "SELECT site_start, site_end, site_kind, path, kind, qualified_name, ordinal FROM edge_targets
+         WHERE site_path = ?1 AND site_start >= ?2 AND site_start <= ?3
+         ORDER BY site_start, site_end, site_kind, path, kind, qualified_name, ordinal",
+    )?;
+    let mut rows = statement.query(params![first.path, first.start, last.start])?;
+    while let Some(r) = rows.next()? {
+        let to = Key {
+            path: r.get(3)?,
+            kind: r.get(4)?,
+            qualified_name: r.get(5)?,
+            ordinal: r.get(6)?,
+        };
+        targets
+            .entry((r.get(0)?, r.get(1)?, r.get(2)?))
+            .or_default()
+            .push(to);
+    }
+    let mut statement = c.prepare_cached(
+        "SELECT start, end, kind, name, qualifier FROM sites WHERE path = ?1 AND start >= ?2 AND start <= ?3",
+    )?;
+    let mut rows = statement.query(params![first.path, first.start, last.start])?;
+    while let Some(r) = rows.next()? {
+        names.insert((r.get(0)?, r.get(1)?, r.get(2)?), (r.get(3)?, r.get(4)?));
+    }
+    Ok((targets, names))
 }
 
 /// A route: each hop's target, the sites that link to it from the definition before, and which of the target runs.
