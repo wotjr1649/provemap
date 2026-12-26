@@ -4554,13 +4554,23 @@ fn explore_path_runs_no_function_a_field_only_holds() {
     f.files(&[(
         "a.ts",
         "export function held() {}\nexport function run() {}\n\
-         export class C {\n  arrow = () => held();\n  other = function () { held(); };\n  x = [1].map(() => run());\n}\n\
+         export class C {\n  arrow = () => held();\n  other = function () { held(); };\n  x = [1].map(() => run());\n  \
+         static made = once();\n  static kept = () => stored();\n  get g() { return got(); }\n  m() { method(); }\n}\n\
+         export function once() {}\nexport function stored() {}\nexport function got() {}\nexport function method() {}\n\
          export function mk() { return new C(); }\nexport function use(c: C) { c.arrow(); }\n",
     )]);
     f.run("index");
-    for query in ["mk -> held", "C -> held"] {
-        let (_, path) = f.explore(query, "path");
-        assert!(path.contains("\nno linked path from "), "{query}: {path}");
+    for name in ["held", "once", "stored"] {
+        let (_, path) = f.explore(&format!("mk -> {name}"), "path");
+        assert!(path.contains("\nno linked path from "), "{name}: {path}");
+        // a chain that starts at the class has every line its fields hold, the static ones too
+        let (_, path) = f.explore(&format!("C -> {name}"), "path");
+        assert!(path.contains("\nroute 1 of "), "{name}: {path}");
+    }
+    // a getter and a method are members of their own, not lines of the class
+    for name in ["got", "method"] {
+        let (_, path) = f.explore(&format!("C -> {name}"), "path");
+        assert!(path.contains("\nno linked path from "), "{name}: {path}");
     }
     // what an initializer runs while the object is made is run
     let (_, path) = f.explore("mk -> run", "path");
@@ -4652,6 +4662,28 @@ fn explore_path_runs_a_function_in_a_field_value_only_below_a_call() {
             "p = ({ get indexed() { return goal(); } })['indexed'];",
             true,
         ),
+        // a computed name on either side may be the one
+        ("Computed", "p = ({ get [key]() { return goal(); } }).named;", true),
+        ("Keyed", "p = ({ get keyed() { return goal(); } })[key];", true),
+        (
+            "Compound",
+            "p = (({ get sum() { return goal(); }, set sum(n) {} }).sum += 1);",
+            true,
+        ),
+        (
+            "Unread",
+            "p = ({ get chosen() { return 1; }, get passed() { return goal(); } }).chosen;",
+            false,
+        ),
+        // by a string: a property reference of the name would be a link of its own to the accessor
+        ("ReadSet", "p = ({ set only(n) { goal(); } })['only'];", false),
+        ("SpreadSet", "p = { ...{ set spreadSet(n) { goal(); } } };", false),
+        (
+            "Written",
+            "p = (({ get sent() { return goal(); }, set sent(n) {} })['sent'] = 1);",
+            false,
+        ),
+        ("Listed", "p = [...{ get listed() { return goal(); } }];", false),
     ];
     let typed: Vec<_> = script.iter().chain(&accessors).copied().collect();
     let markup = [

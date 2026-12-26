@@ -653,19 +653,20 @@ fn constructed(files: &mut Files, class: &Key, asked: bool) -> Result<Vec<At>> {
         return Ok(vec![]);
     }
     type Member = (String, String, i64, i64, i64, i64);
-    // a `property` with an arity is a getter or a setter, and a `plain_fn` one a function the object only holds:
-    // making one runs neither
+    // a `property` with an arity is a getter or a setter, a member of its own as a method is, and a `plain_fn` one a
+    // function the object only holds: making one runs neither
     let held: Vec<Member> = files
         .c
         .prepare_cached(
             "SELECT kind, qualified_name, ordinal, item_start, name_start, item_end FROM symbols
              WHERE path = ?1 AND parent_kind = 'class' AND parent_qualified_name = ?2
-                 AND (kind = 'property' AND attributes NOT LIKE '%\"arity:%' AND attributes NOT LIKE '%\"plain_fn\"%'
+                 AND (kind = 'property' AND attributes NOT LIKE '%\"arity:%'
+                         AND (?3 OR attributes NOT LIKE '%\"plain_fn\"%')
                      OR name = 'constructor' AND language NOT IN ('java', 'python')
                      OR name IN ('__init__', '__new__') AND language = 'python')
              ORDER BY item_start",
         )?
-        .query_map(params![class.path, class.qualified_name], |r| {
+        .query_map(params![class.path, class.qualified_name, asked], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -711,7 +712,8 @@ fn constructed(files: &mut Files, class: &Key, asked: bool) -> Result<Vec<At>> {
                 })
             }
         });
-        if !once {
+        // a chain asked from the class has the lines of every field, a `static` one too
+        if !once || asked && kind == "property" {
             let key = Key {
                 path: class.path.clone(),
                 kind,

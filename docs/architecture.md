@@ -1328,13 +1328,15 @@ SEP      = two or more spaces
   and a function that is the value of a field are none of these, and neither is any function, arrow or generator written
   in the value of an instance field, whatever form it stands in there (under a wrapper or a written type, in an object,
   an array, JSX, an assignment, a sequence or a template). What stands below a call, `new`, an optional call or a tagged
-  template is taken to run, since the callee may call what it is given. An accessor of an object literal runs where the
-  literal is spread or read from on the spot; a method that a conversion or a spread calls on its own (`toString`,
-  `valueOf`, `[Symbol.iterator]`) is not followed; and in JavaScript what such a literal's method or accessor holds is
-  not reached by making one. Of a class expression that no `new` makes there, the constructor, the methods and the
-  instance fields wait for one of it. All else of the value runs. A class in a file that changed is read for none of
-  this, so that it is such an open end. What the class extends is a hop of its own, by the line of the heritage clause at
-  the level of that link, followed only where one of the class is made or the chain starts at it, not where the class is
+  template is taken to run, since the callee may call what it is given. A getter of an object literal runs where the
+  literal is spread into another or a property of the getter's name is read from it there (a computed name may be any).
+  Not followed: a setter; a getter that only a destructuring takes (`({ port } = { get port() {..} })`); and a method
+  that a conversion or a spread calls on its own (`toString`, `valueOf`, `[Symbol.iterator]`). In JavaScript what such a
+  literal's method or accessor holds is not reached by making one. Of a class expression that no `new` makes there,
+  the constructor, the methods and the instance fields wait for one of it. All else of the value runs. A class in a file
+  that changed is read for none of this, so that it is such an open end. What the class extends is a hop of its own, by
+  the line of the heritage clause at the level of that link, followed only where one of the class is made or the chain
+  starts at it, not where the class is
   only named; it leads to what making the base runs, never to its other methods. A base that is not linked is an open end
   as a call is, and one that a value or a call gives (`extends mix(Base)`) is a `callback` one. No heritage of Python or
   JavaScript is linked, so no chain runs into a base there. Where the goal is the constructor or a field of the class the
@@ -1345,7 +1347,8 @@ SEP      = two or more spaces
   which run when the class is defined, and all of a method that is not the constructor and of a function that a field
   only holds, parameters and their defaults included, which run when called. A chain that comes to a field runs none of
   its decorators, and one that comes to it by making its class none of the functions its value holds. A chain that
-  starts at the class or at the field has every line it holds.
+  starts at the class or at the field has every line it holds, those of the functions its fields hold and of its
+  `static` fields among them; a method, a getter and a setter are members of their own.
   Much else that runs is not followed, among it what a language calls on its own, what an attribute or a decorator adds,
   a call that the graph holds no link and no site for, and the functions of a module or an `impl` block a chain starts
   at. In Python the body of a class counts as run by making one, although a plain `x = f()` there runs when the class is

@@ -111,9 +111,9 @@ fn is_function(node: tree_sitter::Node) -> bool {
 }
 
 /// The functions building `value` does not run: every one written in it, whatever form it stands in, but for those
-/// below a call, `new` or a template tag, which may run what it calls or is given. An accessor of an object literal
-/// runs where the literal is spread or read from on the spot.
-fn hold(value: tree_sitter::Node, lex: &mut Lex) {
+/// below a call, `new` or a template tag, which may run what it calls or is given. A getter of an object literal runs
+/// where the literal is spread or read from by its name on the spot.
+fn hold(value: tree_sitter::Node, text: &str, lex: &mut Lex) {
     let mut todo = vec![value];
     while let Some(node) = todo.pop() {
         if is_function(node) {
@@ -130,7 +130,7 @@ fn hold(value: tree_sitter::Node, lex: &mut Lex) {
         };
         match node.kind() {
             "call_expression" | "new_expression" => continue,
-            "method_definition" if !run_on_the_spot(node) => {
+            "method_definition" if !run_on_the_spot(node, text) => {
                 method(lex, node);
                 continue;
             }
@@ -161,12 +161,17 @@ fn hold(value: tree_sitter::Node, lex: &mut Lex) {
     }
 }
 
-/// Whether `member` is an accessor of an object literal that is spread or read from where it is written.
-fn run_on_the_spot(member: tree_sitter::Node) -> bool {
-    let accessor = member
-        .children(&mut member.walk())
-        .any(|c| matches!(c.kind(), "get" | "set"));
-    let Some(mut node) = member.parent().filter(|_| accessor) else {
+/// Whether `member` is a getter of an object literal that runs where the literal is written: the literal is spread
+/// into another, or a property of the getter's name is read from it there. A computed name may be any.
+fn run_on_the_spot(member: tree_sitter::Node, text: &str) -> bool {
+    if !member.children(&mut member.walk()).any(|c| c.kind() == "get") {
+        return false;
+    }
+    let name = |n: Option<tree_sitter::Node>| {
+        n.filter(|n| matches!(n.kind(), "property_identifier" | "string" | "number"))
+            .map(|n| spelled(&text[n.byte_range()]).into_owned())
+    };
+    let Some(mut node) = member.parent() else {
         return false;
     };
     while let Some(parent) = node.parent() {
@@ -176,9 +181,22 @@ fn run_on_the_spot(member: tree_sitter::Node) -> bool {
             | "satisfies_expression"
             | "non_null_expression"
             | "type_assertion" => node = parent,
-            "spread_element" => return true,
-            "member_expression" | "subscript_expression" => {
-                return parent.child_by_field_name("object") == Some(node);
+            // into an array it is iterated, which calls no getter
+            "spread_element" => return parent.parent().is_some_and(|p| p.kind() == "object"),
+            "member_expression" | "subscript_expression"
+                if parent.child_by_field_name("object") == Some(node) =>
+            {
+                let own = name(member.child_by_field_name("name"));
+                let read = name(
+                    (parent.child_by_field_name("property"))
+                        .or_else(|| parent.child_by_field_name("index")),
+                );
+                // `x.a = 1` reads nothing
+                let written = parent.parent().is_some_and(|p| {
+                    p.kind() == "assignment_expression"
+                        && p.child_by_field_name("left") == Some(parent)
+                });
+                return !written && (own.is_none() || read.is_none() || own == read);
             }
             _ => return false,
         }
@@ -270,7 +288,7 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
                     let function = is_function(bare(value));
                     let held = lex.held.len();
                     if !fixed {
-                        hold(value, &mut lex);
+                        hold(value, text, &mut lex);
                         if function && let Some(name) = node.child_by_field_name("name") {
                             lex.holders.insert(name.start_byte());
                         }
