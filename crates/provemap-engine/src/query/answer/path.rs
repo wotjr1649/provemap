@@ -52,6 +52,8 @@ struct Open {
     hops: usize,
     /// The call is written with the name of what is looked for.
     names_goal: bool,
+    /// What the link leads to, where more may run from it than it says: `dispatch`, `no body` and `macro`.
+    to: Vec<Key>,
 }
 
 #[derive(Default)]
@@ -146,6 +148,7 @@ pub(super) fn find(
                 reason,
                 hops: 0,
                 names_goal: false,
+                to: vec![],
             });
         }
         // a class that is asked from is asked what making one of it runs, and has every line it holds
@@ -341,6 +344,7 @@ fn out_of(
                 reason,
                 hops,
                 names_goal: false,
+                to: vec![],
             });
             return Ok((links, open));
         }
@@ -392,6 +396,7 @@ fn out_of(
                     reason: "callback",
                     hops,
                     names_goal: false,
+                    to: vec![],
                 });
             }
             continue;
@@ -463,6 +468,7 @@ fn out_of(
                     },
                     hops,
                     names_goal,
+                    to: vec![],
                 });
             }
             continue;
@@ -479,6 +485,7 @@ fn out_of(
                 reason: "callback",
                 hops,
                 names_goal,
+                to: vec![],
             });
             continue;
         }
@@ -505,6 +512,11 @@ fn out_of(
                 unsure.get_or_insert("callback");
             }
         }
+        let named = if unsure.is_some() && known.listing {
+            targets.clone()
+        } else {
+            vec![]
+        };
         // making one of a class runs more than the class holds itself
         let mut reached: Vec<At> = vec![];
         for to in targets {
@@ -516,12 +528,17 @@ fn out_of(
         if let Some(reason) = unsure
             && known.listing
         {
+            let to = match reason {
+                "dispatch" | "no body" | "macro" => named,
+                _ => vec![],
+            };
             open.push(Open {
                 path: edge.path.clone(),
                 start: Some(edge.start),
                 reason,
                 hops,
                 names_goal,
+                to,
             });
         }
         for (to, part) in reached {
@@ -703,8 +720,8 @@ fn beyond(c: &Connection, to: &Key, call: bool) -> Result<Option<&'static str>> 
     };
     Ok(
         if matches!(parent.as_deref(), Some("trait" | "interface")) {
-            // what implements it may run
-            Some("dispatch")
+            // what implements it may run; a field that is only read or written runs nothing, `get x()` does
+            (call || !value || attributes.contains("\"arity:")).then_some("dispatch")
         } else if value {
             // a value holds what was put in it, unless it is written as a function itself
             (call && !attributes.contains("\"plain_fn\"")).then_some("callback")
@@ -1030,16 +1047,32 @@ fn ends(
     let mut once = HashSet::new();
     open.retain(|end| once.insert((end.path.clone(), end.start)));
     let count = open.len();
-    let mut rows = vec![];
-    for end in open.into_iter().take(ENDS_SHOWN) {
+    let mut rows: Vec<String> = vec![];
+    // calls of one line that would print the same row print it once, and each of them counts
+    for end in open {
+        if rows.len() == ENDS_SHOWN {
+            break;
+        }
         let mut row = format!("  text, {}  {}", end.reason, render::path_token(&end.path));
         if let Some(start) = end.start
             && let Some(doc) = files.check(&end.path, warnings)?
         {
             let line = files.stored_line(&end.path, start)?;
-            let _ = write!(row, ":{line}  {}", render::source(&doc, line));
+            let _ = write!(row, ":{line}");
+            match end.to.as_slice() {
+                [] => {}
+                [to] => {
+                    let _ = write!(row, "  ->{}", super::uses::place(files, to, warnings)?);
+                }
+                several => {
+                    let _ = write!(row, "  ->?{}", several.len());
+                }
+            }
+            let _ = write!(row, "  {}", render::source(&doc, line));
         }
-        rows.push(row);
+        if !rows.contains(&row) {
+            rows.push(row);
+        }
     }
     Ok(Found::Unlinked { rows, count })
 }

@@ -5839,3 +5839,49 @@ fn explore_path_names_what_the_routes_past_five_also_pass() {
     let (_, path) = f.explore("mid1 -> end", "path");
     assert!(path.contains("\nroute 2 of 2, ") && !path.contains("pass"), "{path}");
 }
+
+/// An open end that more may run from says where its link leads, and calls of one line that would print the same row
+/// print it once. A field of an interface that is only read or written runs nothing.
+#[test]
+fn explore_path_says_where_an_open_end_leads_when_more_may_run_there() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "a.ts",
+            "export function goal() {}\nexport interface I {\n  n: number;\n  go(): void;\n}\n\
+             export function byTwice(x: any) { x.a.stop(); x.b.stop(); }\n\
+             export function byInterface(x: I) { x.n = 1; const v = x.n; x.go(); }\n\
+             declare function helper(): void;\nexport function byDeclared() { helper(); }\n",
+        ),
+        (
+            "Cargo.toml",
+            "[package]\nname = \"open\"\nedition = \"2021\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "pub fn validate(x: i32) -> bool { x > 0 }\n\
+             macro_rules! check { ($e:expr) => { validate($e) }; }\n\
+             pub fn goal() {}\npub fn by_macro(x: i32) -> bool { check!(x) }\n",
+        ),
+    ]);
+    f.run("index");
+
+    let (_, path) = f.explore("byTwice -> a.ts:goal", "path");
+    let rows = "\n2 open ends, nearest first:\n  text, unknown receiver  a.ts:6  \
+                export function byTwice(x: any) { x.a.stop(); x.b.stop(); }\n";
+    assert!(path.ends_with(rows), "{path}");
+    let (_, path) = f.explore("byInterface -> a.ts:goal", "path");
+    let rows = "\n1 open end, nearest first:\n  text, dispatch  a.ts:7  ->a.ts:4  \
+                export function byInterface(x: I) { x.n = 1; const v = x.n; x.go(); }\n";
+    assert!(path.ends_with(rows), "{path}");
+    let (_, path) = f.explore("byDeclared -> a.ts:goal", "path");
+    assert!(
+        path.contains("\n  text, no body  a.ts:9  ->a.ts:8  export function byDeclared()"),
+        "{path}"
+    );
+    let (_, path) = f.explore("by_macro -> src/lib.rs:goal", "path");
+    assert!(
+        path.contains("\n  text, macro  src/lib.rs:4  ->src/lib.rs:2  pub fn by_macro("),
+        "{path}"
+    );
+}
