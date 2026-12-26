@@ -4721,6 +4721,12 @@ fn explore_path_runs_a_function_in_a_field_value_only_below_a_call() {
             "p = ((({ get held() { return goal(); }, set held(v) {} })['held']) = 1);",
             false,
         ),
+        // a quote at one end of a name is part of it
+        (
+            "Quoted",
+            "p = ({ get \"apostrophe'\"() { return goal(); } }).apostrophe;",
+            false,
+        ),
     ];
     let typed: Vec<_> = script.iter().chain(&accessors).copied().collect();
     let markup = [

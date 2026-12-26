@@ -60,6 +60,12 @@ fn in_class(member: tree_sitter::Node) -> bool {
     member.parent().is_some_and(|p| p.kind() == "class_body")
 }
 
+/// `written` without the pair of quotes around it, where it has one: a quote at one end only is part of the name.
+fn unquoted(written: &str) -> &str {
+    let quoted = |quote| written.strip_prefix(quote)?.strip_suffix(quote);
+    quoted('"').or_else(|| quoted('\'')).unwrap_or(written)
+}
+
 /// What the name of a member spells, bare or in quotes, with its escapes read: the constructor is one however it is
 /// written. An escape that spells no letter is left as it is.
 fn spelled(written: &str) -> Cow<'_, str> {
@@ -67,9 +73,7 @@ fn spelled(written: &str) -> Cow<'_, str> {
         let escape = r"\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r\n|[\r\n\u{2028}\u{2029}])|([^bfnrtvux0-9]))";
         Regex::new(escape).unwrap()
     });
-    let quoted = |quote| written.strip_prefix(quote)?.strip_suffix(quote);
-    let name = quoted('"').or_else(|| quoted('\'')).unwrap_or(written);
-    ESCAPE.replace_all(name, |found: &Captures| {
+    ESCAPE.replace_all(unquoted(written), |found: &Captures| {
         match (found.get(1).or(found.get(2)).or(found.get(3)), found.get(5)) {
             (Some(hex), _) => u32::from_str_radix(hex.as_str(), 16)
                 .ok()
@@ -188,7 +192,7 @@ fn run_on_the_spot(member: tree_sitter::Node, text: &str) -> bool {
         n.filter(|n| matches!(n.kind(), "property_identifier" | "string"))
             .map(|n| &text[n.byte_range()])
             .filter(|written| !written.contains('\\'))
-            .map(|written| written.trim_matches(['"', '\'']))
+            .map(unquoted)
     };
     let Some(mut node) = member.parent() else {
         return false;
