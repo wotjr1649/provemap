@@ -163,6 +163,30 @@ They are drawn from what agents really searched for and read (spec.md, "The unse
 someone other than the implementer, stays outside the repository with its drawer, holds no text of a session and is
 passed with `--questions`; the implementer does not see it. The owner may add questions of their own.
 
+The facts of unseen questions are made and checked as follows:
+
+1. A new draw needs the owner's approval. Before the first question is drawn, its rules, the reasons for leaving a
+   candidate out, the pool of candidates and its one random order are fixed.
+2. Before the first fact, the drawn questions (wording, call, step, commit) are fixed, and for each kind of question
+   what the sections above leave open (whether, in `uses`, a function declared inside the body or a call through an
+   interface of the repository counts).
+3. Two authors, neither the drawer nor the implementer, each make the facts without seeing the other's facts, tools or
+   classifications. Before the seal, no one uses provemap, its index or its extractors for these questions, or sees what
+   it answers on them. What a script says about a line is a proposal, not a finding.
+4. The facts come from following the source, and each author keeps a ledger keyed by `path:line`. For a question that
+   asks for a definition, every declaration of the name is read. For `users` and `impact`, a search for the name and its
+   aliases then checks the ledger for gaps: every line it finds in the question's scope is entered, and a line left out
+   has its reason, with the opening and closing lines of a comment or string. For the other views the body, the file or
+   the functions on the way are read whole, not every line of the tree.
+5. The drawer settles each difference from the source, not by majority. Also where there is none, the drawer checks in
+   the surrounding source the lines left out or taken for definitions, checks for each `link` that a rule of the
+   question's step proves it and that its target in the source is right, and looks from another starting point for what
+   both authors missed (for `impact` from the tests in scope, for `path` from the other end).
+6. The files are sealed by digest. The scored run needs an approval of its own from the owner, and the digests are
+   compared again when it starts. Only the drawer puts the sealed questions to provemap, and only in that one scored run.
+   An error found before the run in a fixed input or a sealed fact stops it and goes to the owner; one in a fact found
+   after the run is reported and does not change the verdict.
+
 A run prints and records of the group `unseen` only the digest of each file and the number of answers per verdict.
 `--detail <file>` keeps for the one who drew them, in a new file (refused when it exists, lies in the git work tree of
 `--suite` or is the `--record` file), a JSON record a line as the run goes: the two executables and each private file,
