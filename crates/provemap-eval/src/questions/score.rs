@@ -57,6 +57,8 @@ pub struct Answer {
     pub claims: Vec<Claim>,
     /// Paths a warning of the answer names as not read, skipped or not up to date.
     pub warned: Vec<String>,
+    /// Lines such a warning names instead of a whole file: the path, the first and the last. Text form only.
+    pub warned_lines: Vec<(String, u64, u64)>,
     /// The number of places the answer says, within the budget, that it left out.
     pub omitted: Option<u64>,
     /// The other lines it left out beside them, in the text form.
@@ -292,12 +294,17 @@ fn wrong_target<'a>(q: &Question, a: &'a Answer) -> Option<&'a Claim> {
     })
 }
 
-fn warned(a: &Answer, path: &str) -> bool {
+/// Whether a warning names `path`, or the `line` of it that is missing.
+fn warned(a: &Answer, path: &str, line: Option<u64>) -> bool {
     a.warned.iter().any(|w| {
         path == w
             || path
                 .strip_prefix(w.as_str())
                 .is_some_and(|r| r.starts_with('/'))
+    }) || line.is_some_and(|line| {
+        a.warned_lines
+            .iter()
+            .any(|(w, first, last)| path == w && (*first..=*last).contains(&line))
     })
 }
 
@@ -321,8 +328,8 @@ fn routes(q: &Question) -> Vec<Vec<&Fact>> {
 struct Met<'a> {
     wanted: usize,
     found: usize,
-    /// Paths of the facts the answer lacks.
-    missing: Vec<&'a str>,
+    /// The path of each fact the answer lacks, and its line when the fact gives one place only.
+    missing: Vec<(&'a str, Option<u64>)>,
     /// The ways it falls short while still naming a fact.
     short: BTreeSet<&'static str>,
     /// Some fact is named without a link.
@@ -353,7 +360,10 @@ fn met<'a>(q: &Question, facts: &[&'a Fact], a: &Answer) -> Met<'a> {
     for f in facts {
         let hit = a.claims.iter().position(|c| may_use(q, c) && matches(c, f));
         let Some(first) = hit else {
-            m.missing.extend(f.at.first().map(|at| place(at).0));
+            m.missing.extend(f.at.first().map(|at| {
+                let (path, line) = place(at);
+                (path, line.filter(|_| f.at.len() == 1))
+            }));
             continue;
         };
         m.unlinked |= !a.claims.iter().any(|c| c.link && matches(c, f));
@@ -458,7 +468,7 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
         if met >= uses {
             found += 1;
         } else {
-            missing.push(&file.path);
+            missing.push((&file.path, None));
             places += uses - met;
         }
     }
@@ -529,7 +539,7 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
     {
         return done(Verdict::Partial, found, "says how many it left out".into());
     }
-    if missing.iter().all(|p| warned(a, p)) {
+    if missing.iter().all(|&(path, line)| warned(a, path, line)) {
         return done(Verdict::Partial, found, "gap named by a warning".into());
     }
     let what = if a.claims.is_empty() {

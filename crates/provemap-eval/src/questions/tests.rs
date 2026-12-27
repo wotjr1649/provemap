@@ -2558,3 +2558,186 @@ fn each_rule_of_the_text_reader_reads_its_places() {
     );
     assert_eq!(places(&found), ["b.rs:2 a \"b"]);
 }
+
+/// A question whose facts are `(path:line or path, symbol)`, asked without a view.
+fn line_facts(facts: &[(&str, &str)]) -> Question {
+    let facts: String = (facts.iter())
+        .map(|(at, symbol)| format!("  {{ at = [{at:?}], symbol = {symbol:?} }},\n"))
+        .collect();
+    small("", "", &format!("fact = [\n{facts}]"))
+}
+
+/// The verdict on an answer that lists no row and says `rest`.
+fn said(q: &Question, rest: &str) -> Verdict {
+    let answer = format!("explore run  graph 1, current\n{rest}");
+    score(q, &text(&answer)).verdict
+}
+
+/// The reproduction: an engine's outline of a file with a part it could not parse.
+#[test]
+fn a_ranged_unparsed_warning_names_the_gap_of_an_outline() {
+    let q = small(
+        "outline",
+        "",
+        "fact = [\n  { at = [\"src/rotor.ts:1\"], symbol = \"azimuthNorth\" },\n  { at = [\"src/rotor.ts:4\"], symbol = \"azimuthSouth\" },\n]",
+    );
+    let answer = "explore src/rotor.ts view=outline  graph 1, current\nsrc/rotor.ts\n  azimuthNorth  1  function  export function azimuthNorth() { return 13; }\n1 definition\nnot read (unparsed): src/rotor.ts:3-4\n";
+    let s = score(&q, &text(answer));
+    assert_eq!(
+        (s.verdict, s.found, s.wanted),
+        (Verdict::Partial, 1, 2),
+        "{}",
+        s.note
+    );
+}
+
+#[test]
+fn a_ranged_unparsed_warning_excuses_only_the_lines_it_gives() {
+    use Verdict::{Partial as P, Wrong as W};
+    let warned = |line: u64, list: &str| {
+        let at = format!("src/a.rs:{line}");
+        said(
+            &line_facts(&[(&at, "f")]),
+            &format!("not read (unparsed): {list}\n"),
+        )
+    };
+    let cases = [
+        // first and last line of a range, and the lines just outside
+        (4, "src/a.rs:4-6", P),
+        (6, "src/a.rs:4-6", P),
+        (3, "src/a.rs:4-6", W),
+        (7, "src/a.rs:4-6", W),
+        (5, "src/a.rs:2-3", W),
+        (1, "src/a.rs:1", P),
+        (2, "src/a.rs:1", W),
+        // several ranges: in a later one, and between two
+        (6, "src/a.rs:1-2,5-7", P),
+        (9, "src/a.rs:1-2,5-7,9", P),
+        (4, "src/a.rs:1-2,5-7", W),
+        // ranges that are only counted cover nothing
+        (1, "src/a.rs:1-2, 3 more", P),
+        (5, "src/a.rs:1-2, 3 more", W),
+        (5, "src/b.rs:1, 2 more, src/a.rs:5", P),
+        (5, "src/b.rs:1, 2 more, src/a.rs:5, 4 more", P),
+        (5, "src/a.rs:5, 2 more, src/b.rs:1", P),
+        // another file's range
+        (5, "src/b.rs:4-6", W),
+        (5, "a.rs:4-6", W),
+        (5, "src:4-6", W),
+        (5, "src/a.rs:1, src/b.rs:5", W),
+        (5, "src/b.rs:1, src/a.rs:5", P),
+        (5, "src/b.rs, src/a.rs:5", P),
+    ];
+    for (line, list, verdict) in cases {
+        assert_eq!(warned(line, list), verdict, "line {line} of {list}");
+    }
+}
+
+#[test]
+fn a_quoted_path_takes_its_ranges_too() {
+    let q = line_facts(&[("my dir/a.rs:5", "f")]);
+    let verdict = |list: &str| said(&q, &format!("not read (unparsed): {list}\n"));
+    assert_eq!(verdict("\"my dir/a.rs\":4-6"), Verdict::Partial);
+    assert_eq!(verdict("\"my dir/a.rs\":1,5, 2 more"), Verdict::Partial);
+    assert_eq!(verdict("src/b.rs:1, \"my dir/a.rs\":5"), Verdict::Partial);
+    assert_eq!(verdict("\"my dir/a.rs\":2-3"), Verdict::Wrong);
+    assert_eq!(verdict("\"my dir/a.rs\":0"), Verdict::Wrong);
+    assert_eq!(verdict("\"my dir/a.rs\":5 and more"), Verdict::Wrong);
+}
+
+#[test]
+fn each_miss_of_a_file_is_judged_by_itself() {
+    let q = line_facts(&[("src/a.rs:2", "f"), ("src/a.rs:8", "g")]);
+    let verdict = |list: &str| said(&q, &format!("not read (unparsed): {list}\n"));
+    assert_eq!(verdict("src/a.rs:1-3,7-9"), Verdict::Partial);
+    assert_eq!(verdict("src/a.rs:1-3"), Verdict::Wrong);
+    assert_eq!(verdict("src/a.rs:7-9"), Verdict::Wrong);
+    // The other miss in another file, excused only by what names that file.
+    let q = line_facts(&[("src/a.rs:2", "f"), ("src/b.rs:8", "g")]);
+    let verdict = |rest: &str| said(&q, rest);
+    assert_eq!(verdict("not read (unparsed): src/a.rs:2\n"), Verdict::Wrong);
+    let other = "not read (unparsed): src/a.rs:2\nnot read (too_large): src/b.rs\n";
+    assert_eq!(verdict(other), Verdict::Partial);
+}
+
+#[test]
+fn a_malformed_list_of_lines_earns_no_credit() {
+    let q = line_facts(&[("src/a.rs:5", "f")]);
+    let lists = [
+        "0", "0-6", "6-4", "", "5,", ",5", "4,,6", "+5", "-5", "5-", "4-+6", "4-6-8", "5x", "five",
+        "5:6", "4..6", " 5", "5 6", "5,0", "5,6-4",
+    ];
+    for list in lists {
+        let rest = format!("not read (unparsed): src/a.rs:{list}\n");
+        assert_eq!(said(&q, &rest), Verdict::Wrong, "{list:?}");
+    }
+}
+
+#[test]
+fn a_ranged_warning_counts_only_as_a_whole_line_inside_the_budget() {
+    let q = line_facts(&[("src/a.rs:5", "f")]);
+    let warning = "not read (unparsed): src/a.rs:4-6\n";
+    assert_eq!(said(&q, warning), Verdict::Partial);
+    assert_eq!(said(&q, warning.trim_end()), Verdict::Wrong);
+    let past = format!("{}\n{warning}", "x".repeat(PLAIN_CHARS));
+    assert_eq!(said(&q, &past), Verdict::Wrong);
+}
+
+#[test]
+fn a_warning_without_lines_excuses_what_it_did() {
+    use Verdict::{Partial as P, Wrong as W};
+    let q = line_facts(&[("src/a.rs:5", "f")]);
+    let cases = [
+        ("not read (unparsed): src/a.rs", P),
+        ("not read (unparsed): src", P),
+        ("not read (too_large): src/a.rs", P),
+        ("changed since indexed: src/a.rs", P),
+        ("not read: src/a.rs (too large)", P),
+        // no other warning takes lines
+        ("not read (too_large): src/a.rs:5", W),
+        ("changed since indexed: src/a.rs:5", W),
+        ("not read: src/a.rs:5", W),
+        ("changed since indexed: \"src/a.rs\":5", W),
+    ];
+    for (line, verdict) in cases {
+        assert_eq!(said(&q, &format!("{line}\n")), verdict, "{line}");
+    }
+}
+
+#[test]
+fn a_ranged_warning_gives_no_new_credit_to_what_names_no_single_line() {
+    let ranged = "not read (unparsed): src/a.rs:1-9\n";
+    let alone = "not read (unparsed): src/a.rs\n";
+    let several = small(
+        "",
+        "",
+        "fact = [ { at = [\"src/a.rs:5\", \"src/a.rs:7\"], symbol = \"f\" } ]",
+    );
+    let bare = line_facts(&[("src/a.rs", "f")]);
+    let file = small(
+        "users",
+        "total = 2\n",
+        "fact = [ { at = [\"src/b.rs:1\"], symbol = \"run\" } ]\nfile = [ { path = \"src/a.rs\", lines = [5] } ]",
+    );
+    let row = "src/b.rs\n  f  1  exact\n";
+    for (q, rows) in [(several, ""), (bare, ""), (file, row)] {
+        let verdict = |warning: &str| said(&q, &format!("{rows}{warning}"));
+        assert_eq!(verdict(ranged), Verdict::Wrong);
+        assert_eq!(verdict(alone), Verdict::Partial);
+    }
+}
+
+#[test]
+fn complete_and_a_wrong_link_beside_a_covering_warning_stay_wrong() {
+    let q = small(
+        "users",
+        "",
+        "fact = [ { at = [\"src/a.rs:5\"], symbol = \"run\" } ]\nwrong = [ { at = [\"src/c.rs:9\"], symbol = \"run\", need = \"link\", why = \"another\" } ]",
+    );
+    let warning = "not read (unparsed): src/a.rs:4-6\n";
+    assert_eq!(said(&q, warning), Verdict::Partial);
+    let complete = format!("complete by name\n{warning}");
+    assert_eq!(said(&q, &complete), Verdict::Wrong);
+    let linked = format!("src/c.rs\n  f  9  exact\n{warning}");
+    assert_eq!(said(&q, &linked), Verdict::Wrong);
+}
