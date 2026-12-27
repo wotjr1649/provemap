@@ -3,12 +3,14 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+mod detail;
+
 use super::score::{Answer, PLAIN_CHARS, VIEW_CHARS, Verdict, read, score};
 use super::suite::Call;
 use super::suite::{Fact, FileUses, Need, Question, Suite, load, parse};
 use super::{
-    Options, Row, budget, detail, floor, head, incomplete, keep, refuse_held_out, results, run,
-    scored, table, unmet,
+    Options, Row, budget, evidence::Evidence, floor, head, incomplete, keep, refuse_held_out,
+    results, run, scored, table, unmet,
 };
 
 fn question() -> Question {
@@ -1221,7 +1223,15 @@ fn a_run_tells_only_the_numbers_of_the_unseen_questions() {
     );
     assert!(told[2].contains("unseen: 2 wrong"), "{}", told[2]);
     // The one who drew them gets the rest.
-    let drawer = detail(suites, &rows);
+    let dir = crate::serve::Scratch::new("test-drawer").unwrap();
+    let kept = dir.0.join("detail.jsonl");
+    let evidence = Evidence::create(&kept, &dir.0, None).unwrap();
+    for q in &suite.question {
+        let body = json!({"items":[{"path":"secret.rs","span":{"start_line":3},"name":"f"}]});
+        let reply = |_: &Call| Ok((body.to_string(), false));
+        scored(q, Some(&evidence), reply).unwrap();
+    }
+    let drawer = std::fs::read_to_string(&kept).unwrap();
     assert!(
         drawer.contains("N700") && drawer.contains("silent miss"),
         "{drawer}"
@@ -1248,6 +1258,8 @@ fn an_error_that_could_quote_an_unseen_question_is_not_shown() {
         detail,
     };
     let why = dir.join("why.txt");
+    // of a run before; the file of a run is new
+    let _ = std::fs::remove_file(&why);
     let shown = run(&options(None)).unwrap_err();
     let kept = run(&options(Some(why.clone()))).unwrap_err();
     let written = std::fs::read_to_string(&why);
@@ -1296,7 +1308,10 @@ fn a_call_that_fails_on_an_unseen_question_says_nothing_of_it() {
         std::process::id()
     ));
     let failing = |_: &Call| -> anyhow::Result<(String, bool)> { anyhow::bail!("error: s3cret") };
-    let unseen = scored(&q, Some(&why), failing).err().unwrap();
+    let _ = std::fs::remove_file(&why);
+    let suite = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let evidence = Evidence::create(&why, suite, None).unwrap();
+    let unseen = scored(&q, Some(&evidence), failing).err().unwrap();
     let written = std::fs::read_to_string(&why);
     std::fs::remove_file(&why).unwrap();
     assert!(!format!("{unseen:#}").contains("s3cret"), "{unseen:#}");

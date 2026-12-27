@@ -273,7 +273,7 @@ fn measure(o: &Options, bin: &Path, tree: &str, repo: &Path) -> Result<String> {
     ensure!(!calls.is_empty(), "{tree} has no recorded call");
     let scratch = Scratch::new(&format!("cost-{tree}"))?;
     let root = scratch.0.join("tree");
-    checkout(repo, &commit, &root)?;
+    checkout(repo, &commit, &root, false)?;
     let files = sources(&root, tree)?;
     // Before the edits grow it.
     let (by_language, source) = source_bytes(&root)?;
@@ -290,7 +290,7 @@ fn measure(o: &Options, bin: &Path, tree: &str, repo: &Path) -> Result<String> {
     let state = scratch.0.join("serve");
     std::fs::create_dir_all(state.join("local"))?;
     build(bin, &root, &state)?;
-    let mut session = Session::start(bin, &root, &state)?;
+    let mut session = Session::start(bin, &root, &state, None)?;
     session.ready()?;
 
     let (mut p50, mut p95, mut answer_busy) = (vec![], vec![], vec![]);

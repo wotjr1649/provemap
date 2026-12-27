@@ -65,20 +65,30 @@ impl Drop for Scratch {
     }
 }
 
-/// Clones `repo` (a local git repository) into `dir` and checks `commit` out. Nothing of the tree is run.
-pub fn checkout(repo: &Path, commit: &str, dir: &Path) -> Result<()> {
+/// Clones `repo` (a local git repository) into `dir` and checks `commit` out. Nothing of the tree is run. What git
+/// writes is shown, or with `quiet` only given in the error.
+pub fn checkout(repo: &Path, commit: &str, dir: &Path, quiet: bool) -> Result<()> {
     let repo = std::path::absolute(repo)?;
     let git = |args: &[&std::ffi::OsStr]| -> Result<()> {
-        let status = Command::new("git")
+        let mut command = Command::new("git");
+        command
             .args(["-c", "core.autocrlf=false", "-c", "core.eol=lf"])
             .args(args)
-            .env("GIT_LFS_SKIP_SMUDGE", "1")
-            .status()
-            .context("running git")?;
+            .env("GIT_LFS_SKIP_SMUDGE", "1");
+        let (status, said) = if quiet {
+            let out = command.output().context("running git")?;
+            (
+                out.status,
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        } else {
+            (command.status().context("running git")?, String::new())
+        };
         ensure!(
             status.success(),
-            "git failed for {}: {status}",
-            repo.display()
+            "git failed for {}: {status}{}{said}",
+            repo.display(),
+            if said.is_empty() { "" } else { "\n" }
         );
         Ok(())
     };
@@ -119,8 +129,15 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(bin: &Path, root: &Path, state: &Path) -> Result<Session> {
-        let mut child = provemap(bin, state)
+    /// The server writes its stderr to the file `log`, or where this process writes its own.
+    pub fn start(bin: &Path, root: &Path, state: &Path, log: Option<&Path>) -> Result<Session> {
+        let mut command = provemap(bin, state);
+        if let Some(log) = log {
+            let file = std::fs::File::create(log)
+                .with_context(|| format!("creating {}", log.display()))?;
+            command.stderr(file);
+        }
+        let mut child = command
             .args(["serve", "--root"])
             .arg(root)
             .stdin(Stdio::piped())

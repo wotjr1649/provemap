@@ -163,6 +163,9 @@ someone other than the implementer, stays outside the repository with its drawer
 passed with `--questions`; the implementer does not see it. The owner may add questions of their own.
 
 A run prints and records of the group `unseen` only the digest of each file and the number of answers per verdict.
-`--detail <file>` writes ids, verdicts and notes for the one who drew them, and says why a file does not load or a
-question could not be asked. It is not taken with `--not-worse-than`: such a command is refused before anything is read
-or written, so the comparison and the detail file are asked for in runs of their own.
+`--detail <file>` keeps for the one who drew them, in a new file (refused when it exists, lies in the git work tree of
+`--suite` or is the `--record` file), a JSON record a line as the run goes: the two executables and each private file,
+each unseen question's call before it is asked, its reply whole with the budget and how it was scored, why a file does
+not load or a question could not be asked, and `complete`, without which the run broke off. It is not taken with
+`--not-worse-than`: such a command is refused before anything is read or written, so the comparison and the detail file
+are asked for in runs of their own.
