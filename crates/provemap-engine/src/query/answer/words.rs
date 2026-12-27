@@ -173,25 +173,88 @@ fn cut_line(dropped: &[&str]) -> String {
     )
 }
 
-/// The rows of `documents` that `room` characters hold, under their head, and the lines of those they do not.
-fn fitting(documents: &[(String, usize)], room: usize) -> (String, usize) {
-    const HEAD: &str = "documents:\n";
-    let mut rows = String::new();
-    let mut left = room.saturating_sub(HEAD.len());
-    let mut omitted = 0;
-    for (row, lines) in documents {
-        let takes = row.chars().count() + 1;
-        if takes <= left {
-            left -= takes;
-            let _ = writeln!(rows, "{row}");
-        } else {
-            omitted += lines;
+/// The answer by words with what the documents add to it. `body` and `notes` are of the answer by words and stand before
+/// and after the rows, as without documents, and `dropped` are its stages. The rows of `documents`, the lines that say
+/// which are left out and the warnings, in one of `forms`, widest first, take what it leaves of `budget`. Only where
+/// not even the last form beside a note that counts every row fits does the last resort take lines from the end.
+fn with_documents(
+    body: &str,
+    notes: &str,
+    forms: &[Vec<String>],
+    dropped: &[&str],
+    documents: &[(String, usize)],
+    behind: bool,
+    budget: usize,
+) -> String {
+    const HEAD: &str = "documents:";
+    let room = |line: &str| line.chars().count() + 1 + render::qualifier_room(behind, line);
+    let size = |lines: &[String]| lines.iter().map(|l| room(l)).sum::<usize>();
+    let cut_rows = [dropped, &["further documents"]].concat();
+    // the lines after the warnings where the rows left out have `omitted` lines
+    let footer = |omitted: usize| {
+        let stages = if omitted > 0 { &cut_rows } else { dropped };
+        let cut = (!stages.is_empty()).then(|| cut_line(stages));
+        let counted = (omitted > 0).then(|| omitted_line(omitted));
+        cut.into_iter().chain(counted).collect::<Vec<_>>()
+    };
+    let total: usize = documents.iter().map(|d| d.1).sum();
+    let head = if documents.is_empty() { 0 } else { room(HEAD) };
+    let all = head + documents.iter().map(|d| room(&d.0)).sum::<usize>();
+    let answered: usize = body.lines().chain(notes.lines()).map(room).sum();
+
+    let mut chosen = vec![false; documents.len()];
+    let mut omitted = total;
+    let mut warnings: &[String] = forms.last().map_or(&[], Vec::as_slice);
+    for form in forms {
+        let fixed = answered + size(form);
+        if fixed + all + size(&footer(0)) <= budget {
+            (warnings, omitted) = (form, 0);
+            chosen.fill(true);
+            break;
         }
+        if fixed + size(&footer(total)) > budget {
+            continue;
+        }
+        warnings = form;
+        // a row is taken where it fits beside the lines then written; one taken may shorten the count for another
+        let (mut used, mut head) = (fixed, head);
+        loop {
+            let before = omitted;
+            for (i, (row, lines)) in documents.iter().enumerate() {
+                let takes = head + room(row);
+                if !chosen[i] && used + takes + size(&footer(omitted - lines)) <= budget {
+                    chosen[i] = true;
+                    used += takes;
+                    head = 0;
+                    omitted -= lines;
+                }
+            }
+            if omitted == before {
+                break;
+            }
+        }
+        break;
     }
+
+    let mut text = body.to_owned();
+    let rows = documents.iter().zip(&chosen).filter(|&(_, &c)| c);
+    let rows: Vec<&str> = rows.map(|(d, _)| d.0.as_str()).collect();
+    let mut add = |line: &str| {
+        text.push_str(line);
+        text.push('\n');
+    };
     if !rows.is_empty() {
-        rows.insert_str(0, HEAD);
+        add(HEAD);
+        rows.into_iter().for_each(&mut add);
     }
-    (rows, omitted)
+    notes.lines().for_each(&mut add);
+    warnings.iter().for_each(|l| add(l));
+    footer(omitted).iter().for_each(|l| add(l));
+    if text.chars().count() > budget {
+        render::truncate(&text, budget)
+    } else {
+        text
+    }
 }
 
 fn omitted_line(lines: usize) -> String {
@@ -344,18 +407,17 @@ pub(super) fn answer(
         render::plural(matched.len(), "definition"),
         typed.join(" ")
     );
-    let warned_of = |warnings: &Warnings| {
-        let mut warned = if none {
-            format!("{NO_USER}\n")
-        } else {
-            String::new()
-        };
-        warned += &views::not_answered(unread.clone());
-        for line in render::warning_lines(warnings, |_| false, true) {
-            let _ = writeln!(warned, "{line}");
-        }
-        warned
+    // what says, after the answer by words, that there is no user or no answer; then its own warnings
+    let mut notes = if none {
+        format!("{NO_USER}\n")
+    } else {
+        String::new()
     };
+    notes += &views::not_answered(unread);
+    let mut warned = notes.clone();
+    for line in render::warning_lines(&before, |_| false, true) {
+        let _ = writeln!(warned, "{line}");
+    }
     // what the lines of the definitions and the warnings leave of the budget: first the users, then the bodies
     let length = |s: &str| s.chars().count() + 1;
     // behind the files, a statement that there is none takes a line more
@@ -375,7 +437,7 @@ pub(super) fn answer(
     let mut left = budget.saturating_sub(
         length(&text)
             // without what reading the documents found: the answer by words loses nothing to them
-            + length(&warned_of(&before))
+            + length(&warned)
             // the line that says what did not fit
             + length(&cut_line(&["source lines", "further links", USERS_CUT]))
             + if none {
@@ -437,37 +499,10 @@ pub(super) fn answer(
     for line in users.into_iter().flatten() {
         let _ = writeln!(text, "{line}");
     }
-    // the documents take what the answer by words leaves
-    let warned = warned_of(&warnings);
-    let cut = |dropped: &[&str]| match dropped {
-        [] => 0,
-        _ => length(&cut_line(dropped)),
-    };
-    let qualifiers: usize = (text.lines().chain(warned.lines()))
-        .map(|l| render::qualifier_room(behind, l))
-        .sum();
-    let used = text.chars().count() + warned.chars().count() + cut(&dropped) + qualifiers;
-    let room = budget.saturating_sub(used);
-    let (mut section, mut omitted) = fitting(&documents, room);
-    if omitted > 0 {
-        // the lines that say so have their room first; where they have none, the end of the answer makes it
-        let without = cut(&dropped);
-        dropped.push("further documents");
-        let total = documents.iter().map(|d| d.1).sum();
-        let note = cut(&dropped) - without + length(&omitted_line(total));
-        (section, omitted) = fitting(&documents, room.saturating_sub(note));
-    }
-    text += &section;
-    text += &warned;
-    if !dropped.is_empty() {
-        let _ = writeln!(text, "{}", cut_line(&dropped));
-    }
-    if omitted > 0 {
-        let _ = writeln!(text, "{}", omitted_line(omitted));
-    }
-    if text.chars().count() > budget {
-        text = render::truncate(&text, budget);
-    }
+    // the documents take what the answer by words leaves, with the warnings that only reading them gave
+    let forms =
+        [render::FEW_SHOWN, 1].map(|most| render::warning_lines_beside(&before, &warnings, most));
+    let text = with_documents(&text, &notes, &forms, &dropped, &documents, behind, budget);
     Ok(Some(Reply {
         text,
         outcome: Outcome::Answered,
@@ -498,6 +533,97 @@ fn users_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whatever_is_left_the_documents_take_no_line_of_the_answer_by_words() {
+        let body: String = (0..12)
+            .map(|i| format!("{i} {}\n", "a".repeat(40)))
+            .collect();
+        let notes = format!("{NO_USER}\n");
+        let warning = |shown: usize| {
+            let names: Vec<String> = (0..shown)
+                .map(|i| format!("{i}{}", "w".repeat(60)))
+                .collect();
+            let rest = if shown < 3 {
+                format!(", {} more", 3 - shown)
+            } else {
+                String::new()
+            };
+            format!("not read (too_large): {}{rest}", names.join(", "))
+        };
+        let row = |name: &str, lines: usize| (format!("  document  {name}:1"), lines);
+        let [long, other] = ["l", "m"].map(|c| c.repeat(150));
+        let documents = [
+            row(&long, 9),
+            row("b.md", 1),
+            row(&other, 90),
+            row("c.md", 2),
+        ];
+        let footer = |dropped: &[&str], omitted: usize| {
+            let mut stages = dropped.to_vec();
+            if omitted > 0 {
+                stages.push("further documents");
+            }
+            let mut lines = vec![];
+            if !stages.is_empty() {
+                lines.push(cut_line(&stages));
+            }
+            if omitted > 0 {
+                lines.push(omitted_line(omitted));
+            }
+            lines
+        };
+        let size = |lines: &[String]| lines.iter().map(|l| l.len() + 1).sum::<usize>();
+        let cases: [(&[&str], &[(String, usize)], bool); 4] = [
+            (&[], &documents, false),
+            (&["source lines"], &documents, true),
+            (&[], &documents[..2], false),
+            (&[], &[], true),
+        ];
+        for (dropped, documents, warns) in cases {
+            let forms = [3, 1].map(|shown| if warns { vec![warning(shown)] } else { vec![] });
+            let total: usize = documents.iter().map(|d| d.1).sum();
+            let answered = body.len() + notes.len() + size(&footer(dropped, 0));
+            for left in 0..700 {
+                let budget = answered + left;
+                let text = with_documents(&body, &notes, &forms, dropped, documents, false, budget);
+                let at = format!("{left} {dropped:?} {warns}: {text}");
+                assert!(text.len() <= budget, "{at}");
+                let narrow = answered - size(&footer(dropped, 0)) + size(&forms[1]);
+                let rows: usize = documents.iter().map(|d| d.0.len() + 1).sum();
+                let head = if documents.is_empty() { 0 } else { 11 };
+                let note = narrow + size(&footer(dropped, total)) <= budget;
+                let whole = narrow + head + rows + size(&footer(dropped, 0)) <= budget;
+                if !note && !whole {
+                    continue;
+                }
+                assert!(text.starts_with(&body) && text.contains(&notes), "{at}");
+                if warns {
+                    assert!(text.contains("\nnot read (too_large): 0www"), "{at}");
+                }
+                // each document is listed, or its lines are counted
+                let listed: Vec<bool> = (documents.iter())
+                    .map(|d| text.contains(&format!("\n{}\n", d.0)))
+                    .collect();
+                let omitted: usize = (documents.iter().zip(&listed))
+                    .filter(|&(_, &l)| !l)
+                    .map(|(d, _)| d.1)
+                    .sum();
+                let counted = text.lines().any(|l| l == omitted_line(omitted));
+                assert_eq!(counted, omitted > 0, "{at}");
+                // no row left out fits beside the lines that would then be written
+                for (d, _) in documents.iter().zip(&listed).filter(|&(_, &l)| !l) {
+                    let head = if listed.contains(&true) { 0 } else { 11 };
+                    let with = text.len() - size(&footer(dropped, omitted))
+                        + head
+                        + d.0.len()
+                        + 1
+                        + size(&footer(dropped, omitted - d.1));
+                    assert!(with > budget, "{} fits: {at}", d.0);
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_name_is_split_at_case_changes_digits_and_marks_and_its_words_lose_their_endings() {

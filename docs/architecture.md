@@ -1441,9 +1441,10 @@ SEP      = two or more spaces
   names; a heading is listed with the kind `heading`, and what only a file name finds comes after what a name finds.
   An answer by words to one token also lists, under `documents:`, the lines of documents that hold the token itself,
   after the users and in what the rest leaves of the budget: the answer by words loses nothing to them. A row that does
-  not fit is counted and later ones that fit are listed. Where not even the lines that say so fit, the end of the answer
-  makes room for them (`everything below`). Only documents are read for these rows, so they give a `not read` line for
-  a document and none for code.
+  not fit is counted and later ones that fit are listed. Only documents are read for these rows, so they give a
+  `not read` line for a document and none for code; where such a line does not fit whole, it names fewer files and keeps
+  its reason and total. Where not even the shortest of these lines fit, the end of the answer makes room for them
+  (`everything below`).
   Such an answer may take 12,000 characters, one with a view 4,000.
 - **State:** `building` until the first full pass and discovery are done, and while a pass runs: `.git/HEAD` is then
   in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,

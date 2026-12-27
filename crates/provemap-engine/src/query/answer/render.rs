@@ -15,7 +15,7 @@ const ENDS_SHOWN: usize = 12;
 /// Files one warning line names before it counts the rest, and in an answer that has to be cut; the second is also how
 /// many it names at least, whether or not it lists them.
 pub(super) const UNREAD_SHOWN: usize = 8;
-const FEW_SHOWN: usize = 3;
+pub(super) const FEW_SHOWN: usize = 3;
 
 /// A name or a path as one token: bare, or a JSON string.
 fn token(s: &str, quote_colon: bool) -> String {
@@ -53,10 +53,6 @@ pub(super) fn warning_lines(
     cut: bool,
 ) -> Vec<String> {
     let most = if cut { FEW_SHOWN } else { UNREAD_SHOWN };
-    let list = |shown: Vec<String>, of: usize| match of - shown.len() {
-        0 => shown.join(", "),
-        more => format!("{}, {more} more", shown.join(", ")),
-    };
     let mut lines = vec![];
     let looked_at = |path: &str| warnings.changed.contains(path) || warnings.queued.contains(path);
     let changed: BTreeSet<&String> = (warnings.changed.iter())
@@ -98,6 +94,66 @@ pub(super) fn warning_lines(
             list(shown, warnings.skipped.len())
         ));
     }
+    lines
+}
+
+/// The files a warning line names, and how many of its `of` it only counts.
+fn list(shown: Vec<String>, of: usize) -> String {
+    match of - shown.len() {
+        0 => shown.join(", "),
+        more => format!("{}, {more} more", shown.join(", ")),
+    }
+}
+
+/// The warning lines of a cut answer that has those of `own` and then reads more, which `all` has: each line keeps the
+/// files `own` names, and of the others names as many as fill `most`, one at least where it names none yet. Its reason
+/// and its total stay.
+pub(super) fn warning_lines_beside(own: &Warnings, all: &Warnings, most: usize) -> Vec<String> {
+    // the head and the files of each line that lists files, in the order [warning_lines] names them
+    let lists = |warnings: &Warnings| {
+        let changed: BTreeSet<&String> = (warnings.changed.iter())
+            .chain(&warnings.queued)
+            .chain(&warnings.differs)
+            .collect();
+        let mut changed: Vec<&String> = changed.into_iter().collect();
+        changed.sort_by_key(|&path| {
+            !warnings.changed.contains(path) && !warnings.queued.contains(path)
+        });
+        let mut lists: Vec<(String, Vec<String>)> = vec![];
+        if !changed.is_empty() {
+            let changed = changed.iter().map(|path| path_token(path)).collect();
+            lists.push(("changed since indexed".into(), changed));
+        }
+        let unread = warnings.unread.iter();
+        lists
+            .extend(unread.map(|(why, paths)| {
+                (format!("not read ({why})"), paths.iter().cloned().collect())
+            }));
+        lists
+    };
+    let own = lists(own);
+    let listed = lists(all);
+    let mut lines: Vec<String> = (listed.iter())
+        .map(|(head, files)| {
+            let mine = own.iter().find(|o| o.0 == *head).map_or(&[][..], |o| &o.1);
+            let mut shown: Vec<String> = mine.iter().take(FEW_SHOWN).cloned().collect();
+            let more = most.saturating_sub(shown.len());
+            shown.extend(
+                files
+                    .iter()
+                    .filter(|f| !mine.contains(f))
+                    .take(more)
+                    .cloned(),
+            );
+            format!("{head}: {}", list(shown, files.len()))
+        })
+        .collect();
+    // reading more files gives no other line
+    lines.extend(
+        warning_lines(all, |_| false, true)
+            .into_iter()
+            .skip(listed.len()),
+    );
     lines
 }
 

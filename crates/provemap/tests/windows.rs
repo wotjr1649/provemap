@@ -2424,6 +2424,73 @@ fn explore_by_one_word_warns_of_the_documents_it_could_not_read_only() {
     assert!(!answer.contains("src/bad.ts"), "{answer}");
 }
 
+/// What reading the documents warns of takes what is left too: it names fewer files before the answer by words loses a
+/// line.
+#[test]
+fn explore_by_one_word_loses_nothing_to_the_warnings_of_its_documents() {
+    let f = Fixture::new();
+    let line = format!("  // {}\n", "x".repeat(190));
+    let code = format!("export function harbor_size() {{\n{}}}\n", line.repeat(32));
+    let headings: String = (0..29)
+        .map(|i| format!("# Harbor {i} {}\n", "x".repeat(220)))
+        .collect();
+    f.files(&[("src/a.ts", &code), ("docs/headings.md", &headings)]);
+    f.run("index");
+    let (_, before) = f.explore("harbor", "");
+    // documents no encoding reads, under names too long for three of them to fit
+    let bad: Vec<String> = (0..3)
+        .map(|i| format!("docs/{}{i}.md", "q".repeat(150)))
+        .collect();
+    for path in &bad {
+        f.files(&[(path, "")]);
+        fs::write(f.0.join("한글").join(path), b"\xc3\x28\n").unwrap();
+    }
+    f.run("index");
+    let (_, after) = f.explore("harbor", "");
+    let warned = format!("not read (unsupported_encoding): {}, 2 more\n", bad[0]);
+    assert!(after.contains(&warned), "{after}");
+    let below = |answer: &str| answer.split_once('\n').unwrap().1.to_owned();
+    assert_eq!(
+        below(&after).replace(&warned, ""),
+        below(&before),
+        "{after}"
+    );
+    assert!(after.chars().count() <= 12_000, "{after}");
+}
+
+/// The lines that count what is left out are measured as they are written: nine omitted lines take a digit less than
+/// ten.
+#[test]
+fn explore_by_one_word_lists_a_document_that_fits_beside_the_count_then_written() {
+    let f = Fixture::new();
+    let headings: String = (0..30)
+        .map(|i| {
+            format!(
+                "# Harbor {i} {}\n",
+                "x".repeat(if i < 14 { 351 } else { 350 })
+            )
+        })
+        .collect();
+    f.files(&[
+        ("docs/headings.md", &headings),
+        (
+            &format!("docs/00-{}.md", "w".repeat(180)),
+            &"harbor\n".repeat(9),
+        ),
+        ("docs/short.md", "harbor\n"),
+    ]);
+    f.run("index");
+    let (_, answer) = f.explore("harbor", "");
+    for expected in [
+        "\ndocuments:\n  document  docs/short.md:1\n",
+        "\nomitted 0 uses, 9 other lines\n",
+    ] {
+        assert!(answer.contains(expected), "{expected:?}\n{answer}");
+    }
+    assert!(!answer.contains("everything below"), "{answer}");
+    assert_eq!(answer.chars().count(), 12_000, "{answer}");
+}
+
 /// The links of documents are the uses of a heading and of a file, which no name search finds where the link names
 /// neither: `(#start)` in the same file.
 #[test]
