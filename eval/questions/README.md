@@ -139,7 +139,8 @@ fact = [
 - `need`: `link` only where a rule of the question's step can prove it; `listed` (default) otherwise.
 - `to = "path:line"`: the definition a link from `at` must reach; needed for the links of a Q3 question and of each hop of
   a path. On a `link` fact it stands only in the view `uses` or `path` or with no view: the rows of the other views show
-  no target, so no answer meets it, and the file is refused.
+  no target, so no answer meets it, and the file is refused, also where another route of the question could be met.
+  The loader looks at neither the query nor the tree: a file it takes can still hold a fact no answer meets.
 - `first = true`: a named definition that stands before imports, locals and tests.
 - `route = "a"`: one of several right answers, such as two shortest paths; every fact without a route and every fact of
   one route is enough. Each route is judged by itself and the best verdict counts. A question names no route or two, with

@@ -197,8 +197,8 @@ fn check(q: &Question) -> Result<()> {
         if let Some(to) = &f.to {
             ensure!(
                 targets || f.need != Need::Link,
-                "{id}: `to` on the link of {}: a row of this view shows no target, so no answer meets it (only view \
-                 uses, view path and no view do)",
+                "{id}: `to` on the link of {}: a row of this view shows no target, so no answer meets it (on a link \
+                 `to` stands only in view uses, view path or with no view)",
                 f.symbol
             );
             ensure!(

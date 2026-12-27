@@ -2922,23 +2922,37 @@ fn a_link_with_to_where_no_row_has_a_target_is_refused() {
     }
 }
 
-/// Where a row can show its target the loader takes `to`, and an answer meets it.
+/// A target that no row of the view shows is a mistake of the file, whatever another route could meet.
+#[test]
+fn a_link_with_to_in_one_route_refuses_the_file() {
+    let text = one_fact("users", "f", ", need = \"link\", route = \"a\"");
+    let other = "{ at = [\"a.rs:5\"], symbol = \"f\", need = \"link\", route = \"b\" }";
+    let two = |to: &str| text.replace("route = \"a\" }", &format!("route = \"a\"{to} }}, {other}"));
+    parse(&two("")).unwrap();
+    let error = parse(&two(", to = \"b.rs:1\""))
+        .err()
+        .map(|e| e.to_string());
+    assert!(error.is_some_and(|e| e.starts_with("T1: `to`")));
+}
+
+/// Where a row can show its target the loader takes `to`, and an answer in the documented form meets it.
 #[test]
 fn a_link_with_to_where_a_row_can_show_it_is_met() {
     let head = |query: &str, view: &str| format!("explore {query}{view}  graph 1, current\n");
     let row = "a.rs\n  f  5  exact  ->b.rs:1\n";
-    let links = "caller  function  c.rs:1\nf  function  b.rs:1\nlinks among them:\n  caller -> f  a.rs:5  exact  ->b.rs:1\n";
+    let uses = head("g", " view=uses") + "g  function  a.rs:3\n" + row + "1 name used\n";
+    let chain = head("g -> f", " view=path")
+        + "g  function  a.rs:3\nf  function  b.rs:1\nroute 1 of 1, 1 hop:\n"
+        + row;
+    let links = head("f", "")
+        + "f  function  b.rs:1\nf  method  a.rs:3\nlinks among them:\n  f -> f  a.rs:5  exact  ->b.rs:1\n"
+        + "no user listed; view=users of a name lists the lines that are not linked\n";
     for (view, query, text, budget) in [
-        ("uses", "g", head("g", " view=uses") + row, VIEW_CHARS),
-        ("path", "g", head("g", " view=path") + row, VIEW_CHARS),
-        ("", "f", head("f", "") + links, PLAIN_CHARS),
+        ("uses", "g", uses, VIEW_CHARS),
+        ("path", "g -> f", chain.clone(), VIEW_CHARS),
+        ("", "f", links, PLAIN_CHARS),
         // a chain asked for without a view is answered as a path
-        (
-            "",
-            "g -> f",
-            head("g -> f", " view=path") + row,
-            PLAIN_CHARS,
-        ),
+        ("", "g -> f", chain, PLAIN_CHARS),
     ] {
         let q = parse(&one_fact(view, query, LINKED_TO))
             .unwrap()
@@ -2956,5 +2970,6 @@ fn a_json_answer_of_explore_has_no_link() {
                      "to":{"path":"b.rs","span":{"start_line":1}}});
     let body = json!({"items":[row],"truncated":false}).to_string();
     let answer = read("explore", &body, false, VIEW_CHARS);
+    assert_eq!(answer.claims.len(), 1);
     assert!(answer.claims.iter().all(|c| !c.link && c.to.is_none()));
 }
