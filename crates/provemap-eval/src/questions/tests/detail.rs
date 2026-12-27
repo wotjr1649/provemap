@@ -190,7 +190,7 @@ fn a_repo_that_does_not_read_is_not_quoted_beside_a_private_file() {
 #[test]
 fn unseen_questions_in_the_suite_directory_are_refused_without_a_word_of_them() {
     let (dir, o) = unasked("test-inside");
-    let file = o.suite.join("private.toml");
+    let file = o.suite.join("extra.toml");
     let whole = question_file("s3cretTree", "r", "unseen");
     let head = whole.split("[[question]]").next().unwrap().to_owned();
     let cases = [
@@ -202,8 +202,12 @@ fn unseen_questions_in_the_suite_directory_are_refused_without_a_word_of_them() 
         head,
         // fails a check that would quote the id
         whole.replace("Q1", "s3cretType"),
-        // does not load at all
-        "tree = \"s3cretTree\ngroup = \"unseen\"\n".to_owned(),
+        // a field that is not one, which the parser would quote
+        format!("{whole}s3cretField = 1\n"),
+        // the group written another way, and a question that does not pass the checks
+        whole
+            .replace("\"unseen\"", "\"\\u0075nseen\"")
+            .replace("Q1", "s3cretType"),
     ];
     for text in cases {
         std::fs::write(&file, &text).unwrap();
@@ -214,10 +218,20 @@ fn unseen_questions_in_the_suite_directory_are_refused_without_a_word_of_them() 
         assert!(!said.contains("s3cret"), "{said}");
         assert!(said.contains("--questions"), "{said}");
     }
-    // what is wrong with a public file is still told
-    std::fs::write(&file, "tree = \"pub\n").unwrap();
+    drop(dir);
+}
+
+/// Review 46, R46.8: what is wrong with a public file is told, also where it has the word.
+#[test]
+fn a_public_file_that_does_not_load_is_told_with_the_word_unseen_in_it() {
+    let (dir, o) = unasked("test-comment");
+    let public = "# Do not add unseen questions here\ntree = \"public\n";
+    std::fs::write(o.suite.join("extra.toml"), public).unwrap();
     let said = format!("{:#}", load(&o.suite, &[]).err().unwrap());
-    assert!(said.contains("private.toml"), "{said}");
+    assert!(
+        said.contains("extra.toml") && said.contains("TOML parse error"),
+        "{said}"
+    );
     drop(dir);
 }
 
@@ -478,7 +492,11 @@ mod runs {
             let mut all = args.to_vec();
             all.extend(more.iter().map(|a| (*a).to_owned()));
             let tmp = self.path("tmp");
-            let out = Command::new(std::env::current_exe().unwrap())
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            if self.path("fake/full").exists() {
+                child.env("PROVEMAP_EVAL_TEST_FULL", "1");
+            }
+            let out = child
                 .args(["questions::tests::detail::runs::child_run", "--exact"])
                 .args(["--nocapture", "--test-threads=1"])
                 .env(ARGS, serde_json::to_string(&all).unwrap())
@@ -721,10 +739,9 @@ mod runs {
         assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
     }
 
-    /// Review 46, R46.5.
-    #[test]
-    fn a_run_whose_record_cannot_be_written_is_not_complete_and_tells_no_verdict() {
-        let stand = Stand::new("late");
+    /// A whole suite, so that a step is judged, which no answer meets; with the arguments to run it.
+    fn judged(name: &str) -> (Stand, Vec<String>) {
+        let stand = Stand::new(name);
         stand.private(10);
         // a whole suite, so that a step is judged
         let mut public = format!(
@@ -746,30 +763,84 @@ mod runs {
         let mut args = stand.args(true);
         args.push("--repo".into());
         args.push(format!("pub={}", stand.path("repo").display()));
+        (stand, args)
+    }
+
+    /// Nothing of a verdict: no table, no count, no record head, no step.
+    fn tells_no_verdict(ran: &Ran) {
+        for told in [
+            "verdict",
+            "correct",
+            "questions_blake3",
+            "status =",
+            "step 1",
+        ] {
+            assert!(!ran.stdout.contains(told), "{}", ran.stdout);
+        }
+    }
+
+    /// Review 46, R46.5.
+    #[test]
+    fn a_run_that_cannot_finish_is_not_complete_and_tells_no_verdict() {
+        let (stand, args) = judged("late");
         let at = |name: &str| stand.path(name).to_string_lossy().into_owned();
+        // the mark itself cannot be written
+        stand.write("fake/full", "");
+        let detail = at("full.jsonl");
+        let ran = stand.run(&args, &["--step", "1", "--detail", &detail]);
+        assert!(!ran.ok);
+        assert!(
+            ran.stderr.contains("could not be written"),
+            "{}",
+            ran.stderr
+        );
+        tells_no_verdict(&ran);
+        let kept = stand.records("full.jsonl");
+        assert_eq!(kept.last().unwrap()["record"], "score");
+        std::fs::remove_file(stand.path("fake/full")).unwrap();
         // a directory stands where the record is to be
         let (detail, record) = (at("late.jsonl"), at("repo"));
         let more = ["--step", "1", "--detail", &detail, "--record", &record];
         let ran = stand.run(&args, &more);
-        assert!(!ran.ok, "{}", ran.stdout);
-        assert!(!ran.stdout.contains("status ="), "{}", ran.stdout);
+        assert!(!ran.ok);
+        tells_no_verdict(&ran);
         assert!(!ran.stderr.contains("is not met"), "{}", ran.stderr);
         let kept = stand.records("late.jsonl");
         assert_eq!(kept.last().unwrap()["record"], "score");
-        // a run that is judged and not met is whole
+        // a run that is judged and not met is whole, and prints what it prints without the file
         let (detail, record) = (at("whole.jsonl"), at("record.toml"));
         let more = ["--step", "1", "--detail", &detail, "--record", &record];
         let ran = stand.run(&args, &more);
         assert!(!ran.ok);
         assert!(ran.stderr.contains("step 1 is not met"), "{}", ran.stderr);
-        assert!(
-            ran.stdout.contains("status = \"step 1 not met\""),
-            "{}",
-            ran.stdout
-        );
+        let plain = stand.run(&args, &["--step", "1", "--record", &record]);
+        assert_eq!(ran.stdout, plain.stdout);
         let kept = stand.records("whole.jsonl");
         assert_eq!(kept.last().unwrap()["record"], "complete");
         assert_eq!(kept.last().unwrap()["questions"], 10);
+    }
+
+    /// Review 46, R46.7: without `--detail` all is printed when it was, also where the record cannot be written.
+    #[test]
+    fn without_detail_a_record_that_cannot_be_written_changes_nothing_printed() {
+        let (stand, args) = judged("plain");
+        let at = |name: &str| stand.path(name).to_string_lossy().into_owned();
+        let record = at("record.toml");
+        let written = stand.run(&args, &["--step", "1", "--record", &record]);
+        assert!(
+            written.stdout.contains("status = \"step 1 not met\""),
+            "{}",
+            written.stdout
+        );
+        let record = at("repo");
+        let unwritten = stand.run(&args, &["--step", "1", "--record", &record]);
+        assert!(!unwritten.ok);
+        assert!(
+            !unwritten.stderr.contains("is not met"),
+            "{}",
+            unwritten.stderr
+        );
+        assert_eq!(unwritten.stdout, written.stdout);
     }
 
     fn junction(link: &Path, target: &Path) {

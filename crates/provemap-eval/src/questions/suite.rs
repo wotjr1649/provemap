@@ -329,6 +329,16 @@ pub fn parse(text: &str) -> Result<Suite> {
     Ok(s)
 }
 
+/// Whether `text`, where it is TOML, is of the group `unseen`, by its own group or that of a question. Asked before the
+/// questions are checked, since what refuses one quotes it.
+fn of_unseen(text: &str) -> bool {
+    let unseen = |t: &toml::Value| t.get("group").and_then(toml::Value::as_str) == Some("unseen");
+    toml::from_str::<toml::Value>(text).is_ok_and(|file| {
+        let questions = file.get("question").and_then(toml::Value::as_array);
+        unseen(&file) || questions.into_iter().flatten().any(unseen)
+    })
+}
+
 /// The question files of `dir` (every `.toml` but the records) and the files given besides.
 pub fn load(dir: &Path, more: &[std::path::PathBuf]) -> Result<Vec<Suite>> {
     let mut paths = Vec::new();
@@ -348,21 +358,12 @@ pub fn load(dir: &Path, more: &[std::path::PathBuf]) -> Result<Vec<Suite>> {
     for (i, p) in paths.iter().enumerate() {
         let text =
             std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
-        let parsed = parse(&text);
-        // The questions of the repository are public, and what is wrong with one of their files is shown. A file there
-        // that holds unseen questions, or names them and does not load, is refused without a word of it.
-        if i < own {
-            let private = match &parsed {
-                Ok(suite) => super::unseen(suite),
-                Err(_) => text.contains("unseen"),
-            };
-            ensure!(
-                !private,
-                "a file in the --suite directory has unseen questions, or names them and does not load: they come by \
-                 --questions only"
-            );
-        }
-        let mut suite = parsed.with_context(|| p.display().to_string())?;
+        // The `--suite` directory is the public one: unseen questions come by `--questions` only.
+        ensure!(
+            i >= own || !of_unseen(&text),
+            "a file in the --suite directory has unseen questions: they come by --questions only"
+        );
+        let mut suite = parse(&text).with_context(|| p.display().to_string())?;
         ensure!(
             i < own
                 || suite.group.as_deref() == Some("unseen")

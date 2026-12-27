@@ -580,29 +580,33 @@ pub fn run(o: &Options) -> Result<()> {
         }
         rows.extend(ask(suite, nth, repo, &bin, evidence)?);
     }
-    print!("{}", table(&rows, &suites));
+    // With `--detail` nothing of a verdict is told before the mark, the last that can fail, is written.
+    let mut held = String::new();
+    let mut tell = |text: &str| match evidence {
+        Some(_) => held += text,
+        None => print!("{text}"),
+    };
+    tell(&table(&rows, &suites));
     let judged = o.step.map(|step| (step, unmet(&rows, step)));
     let mut record = None;
-    let mut bound = None;
     if judged.is_some() || o.record.is_some() {
         let verdict = judged.as_ref().map(|(step, why)| (*step, why.is_empty()));
         let head = head(&suites, &provenance(&bin)?, verdict);
+        // A verdict on a step is printed with what it is bound to.
+        if verdict.is_some() {
+            tell(&head);
+        }
         record = o
             .record
             .as_deref()
-            .map(|path| (path, format!("{head}{}", results(&rows))));
-        bound = verdict.map(|_| head);
+            .map(|path| (path, head + &results(&rows)));
     }
     keep(floor, &rows, record)?;
-    // The mark is written last: after all that can fail, and before the verdict of a step is told.
     if let Some(e) = evidence {
         let asked = rows.iter().filter(|r| r.q.group == UNSEEN).count();
         e.add(&json!({"record": "complete", "questions": asked}))?;
     }
-    // A verdict on a step is printed with what it is bound to.
-    if let Some(head) = bound {
-        print!("{head}");
-    }
+    print!("{held}");
     let Some((step, why)) = judged else {
         if o.not_worse_than.is_none() {
             println!("BASELINE (not a pass)");

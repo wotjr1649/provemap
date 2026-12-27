@@ -108,6 +108,12 @@ impl Evidence {
     }
 
     pub fn add(&self, record: &Value) -> Result<()> {
+        // a test's disk that has no room left for the mark
+        #[cfg(test)]
+        ensure!(
+            record["record"] != "complete" || std::env::var_os("PROVEMAP_EVAL_TEST_FULL").is_none(),
+            "the --detail file could not be written"
+        );
         (&self.0)
             .write_all(format!("{record}\n").as_bytes())
             .context("the --detail file could not be written")
