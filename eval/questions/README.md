@@ -165,20 +165,26 @@ passed with `--questions`; the implementer does not see it. The owner may add qu
 
 The facts of unseen questions are made and checked as follows:
 
-1. Before a fact is made, these are fixed: the rules, the order of the draw, each question with its call, step and
-   commit, and for each kind of question what the sections above leave open (whether, in `uses`, a function declared
-   inside the body or a call through an interface of the repository counts).
-2. Two authors, neither the drawer nor the implementer, each make the facts from the source without seeing the other's.
-   No one sees what provemap answers on these questions before the files are sealed. What a script says about a line is
-   a proposal, not a finding.
-3. For `users` and `impact`, every line in the question's scope on which the name or an alias of it stands is accounted
-   for, with the reason of each line left out. For the other views the body, the file or the functions on the way are
-   read whole, not every line of the tree.
-4. The drawer settles each difference from the source, not by majority. Also where there is none, the drawer reads the
-   lines left out or taken for definitions and the `to` of each link, and looks from another starting point for what
-   both authors missed.
-5. The files are sealed by digest before the scored run. A fact found wrong between the seal and the run holds the run
-   for the owner; one found after the run is reported and does not change the verdict.
+1. A new draw needs the owner's approval. Before the first question is drawn, its rules, the reasons for leaving a
+   candidate out, the pool of candidates and its one random order are fixed.
+2. Before the first fact, the drawn questions (wording, call, step, commit) are fixed, and for each kind of question
+   what the sections above leave open (whether, in `uses`, a function declared inside the body or a call through an
+   interface of the repository counts).
+3. Two authors, neither the drawer nor the implementer, each make the facts without seeing the other's facts, tools or
+   classifications. Before the seal, no one uses provemap, its index or its extractors for these questions, or sees what
+   it answers on them. What a script says about a line is a proposal, not a finding.
+4. The facts come from following the source, and each author keeps a ledger keyed by `path:line`. For a question that
+   asks for a definition, every declaration of the name is read. For `users` and `impact`, a search for the name and its
+   aliases then checks the ledger for gaps: every line it finds in the question's scope is entered, and a line left out
+   has its reason, with the opening and closing lines of a comment or string. For the other views the body, the file or
+   the functions on the way are read whole, not every line of the tree.
+5. The drawer settles each difference from the source, not by majority. Also where there is none, the drawer checks in
+   the surrounding source the lines left out or taken for definitions, checks for each `link` that a rule of the
+   question's step proves it and that its target in the source is right, and looks from another starting point for what
+   both authors missed (for `impact` from the tests in scope, for `path` from the other end).
+6. The files are sealed by digest. The scored run needs an approval of its own from the owner, and the digests are
+   compared again when it starts. An error found before the run in a fixed input or a sealed fact stops it and goes to
+   the owner; one in a fact found after the run is reported and does not change the verdict.
 
 A run prints and records of the group `unseen` only the digest of each file and the number of answers per verdict.
 `--detail <file>` keeps for the one who drew them, in a new file (refused when it exists, lies in the git work tree of
