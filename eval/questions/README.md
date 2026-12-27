@@ -101,7 +101,8 @@ as today's compact JSON. The rules above are the same for both. In the text form
   shows, they are no more than the lines of the file the question knows (listed, facts and `wrong`).
 - `complete` is wrong, beside the rules above, when the answer itself says that something is open: a warning, an open
   row, a row of a view of uses that is no link, or `NOT complete`. In the JSON form, a warning list that is not empty or
-  counts above 0 does. It is wrong when a place was left out or only counted. A `cut` line that names only `source lines`
+  counts above 0 does, also beyond the budget; an entry of it excuses a missing fact only when it names the gap and ends
+  inside the budget. It is wrong when a place was left out or only counted. A `cut` line that names only `source lines`
   and `definition names` leaves nothing out; any other stage, a word the scorer does not know included, does.
 - The stated total is the `M lines` of the summary, and a warning is `changed since indexed:`, `not read (why):` with a
   list of files, or `not read:` with one. A file the list only counts (`N more`) is not named.
