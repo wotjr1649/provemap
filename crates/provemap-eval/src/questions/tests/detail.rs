@@ -414,13 +414,8 @@ mod runs {
                 "type \"%~dp0stderr.txt\" 1>&2",
                 "if exist \"%~dp0die\" exit /b 1",
                 "type \"%~dp0replies.jsonl\"",
-                // The calls are read to their end, so that writing them does not fail. A read of nothing can also be a
-                // line's end that came by itself; only the end of the calls gives one after another.
-                "set \"nothing=\"",
-                ":read",
-                "set \"line=\" & set /p line= && (set \"nothing=\" & goto read)",
-                "set \"nothing=%nothing%.\"",
-                "if not \"%nothing%\"==\"........\" goto read",
+                // the calls are read to their end, so that writing them does not fail
+                "\"%SystemRoot%\\System32\\findstr.exe\" \"^\" >nul",
                 "",
             ];
             stand.write("fake/provemap.cmd", &script.join("\r\n"));
