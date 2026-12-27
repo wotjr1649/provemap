@@ -320,6 +320,53 @@ fn complete_is_wrong_when_a_fact_is_only_listed_or_a_place_was_cut() {
 }
 
 #[test]
+fn a_complete_beside_a_warning_of_the_json_form_is_wrong() {
+    use Verdict::{Correct as C, Wrong as W};
+    let q = question();
+    let linked = || vec![edge("a.rs", 3, "resolved"), edge("b.rs", 7, "resolved")];
+    let mut far = linked();
+    far.push(edge(&"z".repeat(VIEW_CHARS), 1, "resolved"));
+    let mut differ = Vec::new();
+    let mut check = |rows: Vec<Value>, key: &str, list: Value, complete: bool, due| {
+        let mut more = json!({ "complete": complete });
+        more[key] = list.clone();
+        let got = score(&q, &answer(rows, more)).verdict;
+        if got != due {
+            differ.push(format!("{key}: {list}, complete {complete}: {got:?}"));
+        }
+    };
+    for (key, list) in [
+        (
+            "skipped",
+            json!({"count":1,"files":[{"path":"d.rs","reason":"x"}]}),
+        ),
+        ("pending", json!({"count":1,"files":["d.rs"]})),
+        ("unchecked", json!({"count":1,"files":["d.rs"]})),
+        ("failed_inputs", json!([["d.rs", "io_error"]])),
+        // A list that only counts, and one that only names.
+        ("skipped", json!({"count":2,"files":[]})),
+        ("unchecked", json!({"files":["d.rs"]})),
+    ] {
+        check(linked(), key, list.clone(), true, W);
+        check(linked(), key, list, false, C);
+    }
+    for key in ["skipped", "pending", "unchecked"] {
+        check(linked(), key, json!({"count":0,"files":[]}), true, C);
+    }
+    check(linked(), "failed_inputs", json!([]), true, C);
+    // The warning stands after a row that ends beyond the budget.
+    check(
+        far.clone(),
+        "pending",
+        json!({"count":0,"files":[]}),
+        true,
+        C,
+    );
+    check(far, "pending", json!({"count":1,"files":["d.rs"]}), true, W);
+    assert_eq!(differ, Vec::<String>::new());
+}
+
+#[test]
 fn a_warning_whose_own_entry_is_beyond_the_budget_does_not_count() {
     // `b.rs` stands inside the budget in a row of another line; the warning naming it does not.
     let edges = vec![
