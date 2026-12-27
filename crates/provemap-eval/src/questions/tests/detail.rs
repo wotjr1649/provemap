@@ -316,8 +316,10 @@ fn the_checks_and_the_public_texts_stay_in_their_order() {
 
 #[cfg(windows)]
 mod runs {
+    use std::io::Write as _;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
 
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
@@ -326,7 +328,7 @@ mod runs {
     use super::super::super::suite::load;
     use super::super::super::{Options, run};
     use super::{kinds, records_of, root};
-    use crate::serve::Scratch;
+    use crate::serve::{Scratch, wait_within};
 
     const ARGS: &str = "PROVEMAP_EVAL_TEST_ARGS";
     /// Every invented text of an unseen question, its tree, its replies and its errors holds one of these.
@@ -412,8 +414,13 @@ mod runs {
                 "type \"%~dp0stderr.txt\" 1>&2",
                 "if exist \"%~dp0die\" exit /b 1",
                 "type \"%~dp0replies.jsonl\"",
+                // The calls are read to their end, so that writing them does not fail. A read of nothing can also be a
+                // line's end that came by itself; only the end of the calls gives one after another.
+                "set \"nothing=\"",
                 ":read",
-                "set \"line=\" & set /p line= && goto read",
+                "set \"line=\" & set /p line= && (set \"nothing=\" & goto read)",
+                "set \"nothing=%nothing%.\"",
+                "if not \"%nothing%\"==\"........\" goto read",
                 "",
             ];
             stand.write("fake/provemap.cmd", &script.join("\r\n"));
@@ -539,6 +546,28 @@ mod runs {
             (json_form.to_string(), false),
             ("s3cretRefusal: no such name".to_owned(), true),
         ]
+    }
+
+    /// CI run 52057462733: a pipe can hand `set /p` a line's end by itself, which it reads as nothing. The stand-in
+    /// ended on that, and the next call could not be written.
+    #[test]
+    fn the_stand_in_is_still_there_after_a_lines_end_read_alone() {
+        let stand = Stand::new("alone");
+        let mut child = Command::new(stand.path("fake/provemap.cmd"))
+            .arg("serve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+        // time in which the read is made and an ending would show
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(child.try_wait().unwrap(), None, "the stand-in ended");
+        // and it ends when the calls do
+        drop(child.stdin.take());
+        let ended = wait_within(&mut child, Duration::from_secs(60)).unwrap();
+        assert!(ended.success(), "{ended}");
     }
 
     #[test]
@@ -814,7 +843,11 @@ mod runs {
         assert!(!ran.ok);
         assert!(ran.stderr.contains("step 1 is not met"), "{}", ran.stderr);
         let plain = stand.run(&args, &["--step", "1", "--record", &record]);
-        assert_eq!(ran.stdout, plain.stdout);
+        assert_eq!(
+            ran.stdout, plain.stdout,
+            "stderr with --detail: {}\nstderr without: {}",
+            ran.stderr, plain.stderr
+        );
         let kept = stand.records("whole.jsonl");
         assert_eq!(kept.last().unwrap()["record"], "complete");
         assert_eq!(kept.last().unwrap()["questions"], 10);
@@ -829,18 +862,23 @@ mod runs {
         let written = stand.run(&args, &["--step", "1", "--record", &record]);
         assert!(
             written.stdout.contains("status = \"step 1 not met\""),
-            "{}",
-            written.stdout
+            "stdout: {}\nstderr: {}",
+            written.stdout,
+            written.stderr
         );
         let record = at("repo");
         let unwritten = stand.run(&args, &["--step", "1", "--record", &record]);
-        assert!(!unwritten.ok);
+        assert!(!unwritten.ok, "{}", unwritten.stderr);
         assert!(
             !unwritten.stderr.contains("is not met"),
             "{}",
             unwritten.stderr
         );
-        assert_eq!(unwritten.stdout, written.stdout);
+        assert_eq!(
+            unwritten.stdout, written.stdout,
+            "stderr with the record written: {}\nstderr without: {}",
+            written.stderr, unwritten.stderr
+        );
     }
 
     fn junction(link: &Path, target: &Path) {
