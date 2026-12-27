@@ -1428,14 +1428,18 @@ SEP      = two or more spaces
   path of a file that is not indexed, which is named with why. Lines are searched for the path as the graph writes it:
   `src\a.ts` or another case on a line is not found. An answer without a view that names definitions and lists no user
   says that `view=users` lists the lines that are not linked, and `not answered for PATH` where the links of a changed
-  file were not read. A name no definition has (one token with a capital letter, a digit, `_`, `-` or `.`) is answered
-  from the lines that contain it, after the definitions that start with it, and `users` and `impact` answer it the same
-  way. `nothing matches` is said only where neither the graph, the text nor the disk has what is asked. A data file that
+  file were not read. A name no definition has (one token that is no path and holds a letter, a digit, `_`, `-` or `.`)
+  is answered from the lines that contain it, after the definitions that start with it, and `users` and `impact` answer it
+  the same way. Without a view, a token with no capital letter, digit, `_`, `-` or `.` is first matched by words, as
+  below, and gets this answer where no name, heading or file name holds its words.
+  `nothing matches` is said only where neither the graph, the text nor the disk has what is asked. A data file that
   could not be read (past the size cap, unreadable, a link, a cloud placeholder, or in an encoding that cannot be read)
   is named where an answer would say that
   nothing has what is asked, one no language is known for aside; other answers do not name it, a line of it being no
   use. Any other query is matched word by word against the names of definitions, headings and, at half weight, file
   names; a heading is listed with the kind `heading`, and what only a file name finds comes after what a name finds.
+  An answer by words to one token also lists, under `documents:`, the lines of documents that hold the token itself,
+  after the rest and in what the rest leaves of the budget.
   Such an answer may take 12,000 characters, one with a view 4,000.
 - **State:** `building` until the first full pass and discovery are done, and while a pass runs: `.git/HEAD` is then
   in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,

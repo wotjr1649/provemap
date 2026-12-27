@@ -143,6 +143,12 @@ pub(super) fn reach(
     Ok((head, rows))
 }
 
+/// Whether the query is one word: one token, no path, that holds a letter or a digit.
+pub(super) fn is_word(query: &str) -> bool {
+    !query.contains(|c: char| c.is_whitespace() || c == '/' || c == '\\')
+        && query.chars().any(char::is_alphanumeric)
+}
+
 /// Whether the query reads as a name: one token that holds a capital letter, a digit, `_`, `-` or `.`, and is no path.
 pub(super) fn is_name(query: &str) -> bool {
     !query.contains(|c: char| c.is_whitespace() || c == '/' || c == '\\')
@@ -237,7 +243,11 @@ pub(super) fn users(files: &mut Files, keys: &[&Key], warnings: &mut Warnings) -
 }
 
 /// The lines documents mention `name` on, one row for each document with the number of lines it holds.
-fn mentions(files: &mut Files, name: &str, found: &mut Places) -> Result<Vec<(String, usize)>> {
+pub(super) fn mentions(
+    files: &mut Files,
+    name: &str,
+    found: &mut Places,
+) -> Result<Vec<(String, usize)>> {
     let mut docs = load(files, found)?;
     docs.retain(|d| d.is_document());
     let mut rows = vec![];

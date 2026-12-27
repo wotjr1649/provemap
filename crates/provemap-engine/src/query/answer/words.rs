@@ -1,8 +1,10 @@
 //! A query that names nothing is matched word by word against the names of definitions, the headings and, at half
 //! weight, the file names (spec 0003, "Words").
 
-use super::free::{BODIES, Bodies, LINKS, NO_LINK, NO_USER, among, reach, users};
-use super::places::{offset, rank, role_at};
+use super::free::{
+    BODIES, Bodies, LINKS, NO_LINK, NO_USER, among, is_name, is_word, mentions, reach, users,
+};
+use super::places::{Places, offset, rank, role_at};
 use super::source::{Files, Warnings};
 use super::subject;
 use super::views;
@@ -284,6 +286,18 @@ pub(super) fn answer(
         unread.extend(unlisted);
     }
     let none = asked_users && users.is_empty();
+    // one word is also looked for itself: a document can hold it where no name shows it
+    let mut found = Places {
+        warnings,
+        ..Places::default()
+    };
+    let documents = if is_word(query) && !is_name(query) {
+        let word = query.strip_suffix("()").unwrap_or(query);
+        mentions(files, word, &mut found)?
+    } else {
+        vec![]
+    };
+    let warnings = found.warnings;
 
     let mut text = header(warnings.stale);
     // free text is `rg`'s: what is listed here shares words with it, no more
@@ -340,6 +354,14 @@ pub(super) fn answer(
                 0
             }
             + heads
+            // the head of the documents, and what says that some did not fit
+            + if documents.is_empty() {
+                0
+            } else {
+                length("documents:")
+                    + length(", further documents")
+                    + length("omitted 0 uses, 999999 other lines")
+            }
             + listed.iter().map(|l| length(&l.0)).sum::<usize>(),
     );
     let mut taken = |lines: &[String]| {
@@ -368,6 +390,10 @@ pub(super) fn answer(
             unshown = true;
         }
     }
+    // what is left after the answer by words
+    let documented = (documents.iter())
+        .take_while(|row| taken(std::slice::from_ref(&row.0)))
+        .count();
     if linked > 0 {
         let _ = writeln!(text, "links among them:");
         for row in &links[..linked] {
@@ -393,9 +419,26 @@ pub(super) fn answer(
     for line in users.into_iter().flatten() {
         let _ = writeln!(text, "{line}");
     }
+    if documented > 0 {
+        let _ = writeln!(text, "documents:");
+        for (row, _) in &documents[..documented] {
+            let _ = writeln!(text, "{row}");
+        }
+    }
+    if documented < documents.len() {
+        dropped.push("further documents");
+    }
     text += &warned;
     if !dropped.is_empty() {
         let _ = writeln!(text, "{}", cut_line(&dropped));
+    }
+    if documented < documents.len() {
+        let lines: usize = documents[documented..].iter().map(|row| row.1).sum();
+        let _ = writeln!(
+            text,
+            "omitted 0 uses, {}",
+            render::plural(lines, "other line")
+        );
     }
     if text.chars().count() > budget {
         text = render::truncate(&text, budget);
