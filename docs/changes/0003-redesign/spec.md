@@ -285,14 +285,17 @@ pyright would be a second judge if the owner allows it. Its call hierarchy is no
 none; `view` is fixed by the question's type. A wrong answer is excused only by a warning that names the gap that
 caused it.
 
-**The unseen questions** come from what agents really looked for: searches and file reads in the owner's Claude Code
-and Codex sessions, in Bash and in PowerShell. Someone other than the implementer draws them at random from those that
-ask one of Q1 to Q8 of one of the four trees, checks the expected facts against the source, and fixes the list before
-any answer is scored. Left out are the sessions that wrote, evaluated or reviewed this suite, and any question the
-suite already has. The implementer never sees the list; from a run it learns only the number of right, partial, wrong
-and missing answers of the group. If it has seen more, a new list is drawn before the next judgment. The file stays
-outside the repository, kept by the one who drew it with the digest that the run records, and no text of a session
-enters the repository. The owner may add questions of their own.
+**The unseen questions** come from what agents really looked for: searches and file reads in the owner's Claude Code and
+Codex sessions, in Bash and in PowerShell. Someone other than the implementer draws them at random from those that ask
+one of Q1 to Q8 of one of the four trees, checks the expected facts against the source, and fixes the list before any
+answer is scored. They may also come from sessions the owner starts to get such records, in which an agent investigates
+a public issue of one of the four trees, chosen by lot, with the host's own search and read tools: the task names
+neither this suite nor a way to search, only what the agent searched for or read counts, and the result names the trees
+and the kind of session it comes from. Left out are the sessions that wrote, evaluated or reviewed this suite, and any
+question the suite already has. The implementer never sees the list; from a run it learns only the number of right,
+partial, wrong and missing answers of the group. If it has seen more, a new list is drawn before the next judgment. The
+file stays outside the repository, kept by the one who drew it with the digest that the run records, and no text of a
+session enters the repository. The owner may add questions of their own.
 
 **G5's limits** are kept although no run has met them all; plan.md, "What the profile showed", says what is needed.
 
