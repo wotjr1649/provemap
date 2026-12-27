@@ -137,7 +137,9 @@ fact = [
 - `at` lists `path:line` places of which any one will do; `symbol` is the name written there. A bare path instead, such
   as `docs/a.md`, is met by a row of that file that shows the name.
 - `need`: `link` only where a rule of the question's step can prove it; `listed` (default) otherwise.
-- `to = "path:line"`: the definition a link from `at` must reach; needed for the links of a Q3 question and of each hop of a path.
+- `to = "path:line"`: the definition a link from `at` must reach; needed for the links of a Q3 question and of each hop of
+  a path. On a `link` fact it stands only in the view `uses` or `path` or with no view: the rows of the other views show
+  no target, so no answer meets it, and the file is refused.
 - `first = true`: a named definition that stands before imports, locals and tests.
 - `route = "a"`: one of several right answers, such as two shortest paths; every fact without a route and every fact of
   one route is enough. Each route is judged by itself and the best verdict counts. A question names no route or two, with
