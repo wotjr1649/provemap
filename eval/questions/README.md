@@ -163,6 +163,23 @@ They are drawn from what agents really searched for and read (spec.md, "The unse
 someone other than the implementer, stays outside the repository with its drawer, holds no text of a session and is
 passed with `--questions`; the implementer does not see it. The owner may add questions of their own.
 
+The facts of unseen questions are made and checked as follows:
+
+1. Before a fact is made, these are fixed: the rules, the order of the draw, each question with its call, step and
+   commit, and for each kind of question what the sections above leave open (whether, in `uses`, a function declared
+   inside the body or a call through an interface of the repository counts).
+2. Two authors, neither the drawer nor the implementer, each make the facts from the source without seeing the other's.
+   No one sees what provemap answers on these questions before the files are sealed. What a script says about a line is
+   a proposal, not a finding.
+3. For `users` and `impact`, every line in the question's scope on which the name or an alias of it stands is accounted
+   for, with the reason of each line left out. For the other views the body, the file or the functions on the way are
+   read whole, not every line of the tree.
+4. The drawer settles each difference from the source, not by majority. Also where there is none, the drawer reads the
+   lines left out or taken for definitions and the `to` of each link, and looks from another starting point for what
+   both authors missed.
+5. The files are sealed by digest before the scored run. A fact found wrong between the seal and the run holds the run
+   for the owner; one found after the run is reported and does not change the verdict.
+
 A run prints and records of the group `unseen` only the digest of each file and the number of answers per verdict.
 `--detail <file>` keeps for the one who drew them, in a new file (refused when it exists, lies in the git work tree of
 `--suite` or is the `--record` file), a JSON record a line as the run goes: the two executables and each private file,
