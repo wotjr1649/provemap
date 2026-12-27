@@ -2870,3 +2870,106 @@ fn a_path_with_the_words_of_a_count_keeps_its_ranges() {
     );
     assert_eq!(score(&outline, &text(&answer)).verdict, Verdict::Partial);
 }
+
+/// A question file of one question in `view` (empty: no view), whose one fact is `f` at a.rs:5.
+fn one_fact(view: &str, query: &str, fact: &str) -> String {
+    let view = match view {
+        "" => String::new(),
+        v => format!("view = \"{v}\"\n"),
+    };
+    format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"T1\"\ntype = \"Q1\"\n\
+         step = 1\ntext = \"t\"\nquery = \"{query}\"\n{view}fact = [ {{ at = [\"a.rs:5\"], symbol = \"f\"{fact} }} ]\n",
+        "0".repeat(40)
+    )
+}
+
+const LINKED_TO: &str = ", need = \"link\", to = \"b.rs:1\"";
+
+/// The views whose rows have no target: a link there leads nowhere the scorer can read, so `to` is never met.
+#[test]
+fn a_link_with_to_where_no_row_has_a_target_is_refused() {
+    for view in ["users", "impact", "outline", "drift"] {
+        // every line shown as `exact`, with `complete`, a target written all the same
+        let text = format!(
+            "explore f view={view}  graph 1, current\na.rs\n  f  5  exact  ->b.rs:1\ncomplete by name\n"
+        );
+        let mut q = parse(&one_fact(view, "f", ", need = \"link\""))
+            .unwrap()
+            .question
+            .remove(0);
+        let answer = read("explore", &text, false, VIEW_CHARS);
+        if matches!(view, "users" | "impact") {
+            assert_eq!(score(&q, &answer).verdict, Verdict::Correct, "{view}");
+            q.fact[0].to = Some("b.rs:1".into());
+            let s = score(&q, &answer);
+            assert_eq!(
+                (s.verdict, s.note.as_str()),
+                (Verdict::Wrong, "says complete"),
+                "{view}"
+            );
+        }
+        let error = parse(&one_fact(view, "f", LINKED_TO))
+            .err()
+            .map(|e| e.to_string());
+        let error = error.unwrap_or_else(|| panic!("{view}: loaded"));
+        assert!(
+            error.starts_with("T1: ") && error.contains("`to`"),
+            "{error}"
+        );
+        // a listed fact is met without its target being asked for
+        parse(&one_fact(view, "f", ", to = \"b.rs:1\"")).unwrap();
+    }
+}
+
+/// A target that no row of the view shows is a mistake of the file, whatever another route could meet.
+#[test]
+fn a_link_with_to_in_one_route_refuses_the_file() {
+    let text = one_fact("users", "f", ", need = \"link\", route = \"a\"");
+    let other = "{ at = [\"a.rs:5\"], symbol = \"f\", need = \"link\", route = \"b\" }";
+    let two = |to: &str| text.replace("route = \"a\" }", &format!("route = \"a\"{to} }}, {other}"));
+    parse(&two("")).unwrap();
+    let error = parse(&two(", to = \"b.rs:1\""))
+        .err()
+        .map(|e| e.to_string());
+    assert!(error.is_some_and(|e| e.starts_with("T1: `to`")));
+}
+
+/// Where a row can show its target the loader takes `to`, and an answer in the documented form meets it.
+#[test]
+fn a_link_with_to_where_a_row_can_show_it_is_met() {
+    let head = |query: &str, view: &str| format!("explore {query}{view}  graph 1, current\n");
+    let row = "a.rs\n  f  5  exact  ->b.rs:1\n";
+    let uses = head("g", " view=uses") + "g  function  a.rs:3\n" + row + "1 name used\n";
+    let chain = head("g -> f", " view=path")
+        + "g  function  a.rs:3\nf  function  b.rs:1\nroute 1 of 1, 1 hop:\n"
+        + row;
+    let links = head("f", "")
+        + "f  function  b.rs:1\nf  method  a.rs:3\nlinks among them:\n  f -> f  a.rs:5  exact  ->b.rs:1\n"
+        + "no user listed; view=users of a name lists the lines that are not linked\n";
+    for (view, query, text, budget) in [
+        ("uses", "g", uses, VIEW_CHARS),
+        ("path", "g -> f", chain.clone(), VIEW_CHARS),
+        ("", "f", links, PLAIN_CHARS),
+        // a chain asked for without a view is answered as a path
+        ("", "g -> f", chain, PLAIN_CHARS),
+    ] {
+        let q = parse(&one_fact(view, query, LINKED_TO))
+            .unwrap()
+            .question
+            .remove(0);
+        let s = score(&q, &read("explore", &text, false, budget));
+        assert_eq!(s.verdict, Verdict::Correct, "{view:?} {query}: {}", s.note);
+    }
+}
+
+/// A `explore` answer in the JSON form names no link at all, so it meets no `link` fact in any view.
+#[test]
+fn a_json_answer_of_explore_has_no_link() {
+    let row = json!({"name":"f","path":"a.rs","span":{"start_line":5},"status":"resolved",
+                     "to":{"path":"b.rs","span":{"start_line":1}}});
+    let body = json!({"items":[row],"truncated":false}).to_string();
+    let answer = read("explore", &body, false, VIEW_CHARS);
+    assert_eq!(answer.claims.len(), 1);
+    assert!(answer.claims.iter().all(|c| !c.link && c.to.is_none()));
+}

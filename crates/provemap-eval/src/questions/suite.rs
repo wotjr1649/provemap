@@ -185,6 +185,8 @@ fn check(q: &Question) -> Result<()> {
         routes.is_empty() || routes.len() == 2 && routes.values().min() == routes.values().max(),
         "{id}: name no route or two, with as many facts each"
     );
+    // Only these answers have rows that show where a link leads (docs/architecture.md, "The text form of an answer").
+    let targets = matches!(q.view.as_deref(), None | Some("uses" | "path"));
     for f in &q.fact {
         let hop = q.view.as_deref() == Some("path");
         ensure!(
@@ -193,6 +195,12 @@ fn check(q: &Question) -> Result<()> {
             f.symbol
         );
         if let Some(to) = &f.to {
+            ensure!(
+                targets || f.need != Need::Link,
+                "{id}: `to` on the link of {}: a row of this view shows no target, so no answer meets it (on a link \
+                 `to` stands only in view uses, view path or with no view)",
+                f.symbol
+            );
             ensure!(
                 to.rsplit_once(':')
                     .is_some_and(|(_, line)| line.parse::<u64>().is_ok()),
