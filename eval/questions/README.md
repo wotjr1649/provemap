@@ -162,9 +162,9 @@ fact = [
 
 ## Unseen questions
 
-They are drawn from what agents really searched for and read, in the owner's daily sessions or in sessions started to
-investigate public issues chosen by lot (spec.md, "The unseen questions"). The file is written by someone other than the
-implementer, stays outside the repository with its drawer, holds no text of a session or an issue and is passed with
+They are drawn from what agents really searched for and read (spec.md, "The unseen questions"), in sessions started for
+this purpose only under the conditions of spec.md, "Commissioned sessions". The file is written by someone other than
+the implementer, stays outside the repository with its drawer, holds no text of a session or an issue and is passed with
 `--questions`; the implementer does not see it. The owner may add questions of their own.
 
 The facts of unseen questions are made and checked as follows:
