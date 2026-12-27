@@ -100,9 +100,10 @@ as today's compact JSON. The rules above are the same for both. In the text form
   repeat says nothing. The counts of a file stand only when they can be true: with the lines of the file the answer
   shows, they are no more than the lines of the file the question knows (listed, facts and `wrong`).
 - `complete` is wrong, beside the rules above, when the answer itself says that something is open: a warning, an open
-  row, a row of a view of uses that is no link, or `NOT complete`. It is wrong when a place was left out or only counted.
-  A `cut` line that names only `source lines` and `definition names` leaves nothing out; any other stage, a word the
-  scorer does not know included, does.
+  row, a row of a view of uses that is no link, or `NOT complete`. In the JSON form, a warning list that is not empty or
+  counts above 0 does, also beyond the budget; an entry of it excuses a missing fact only when it names the gap and ends
+  inside the budget. It is wrong when a place was left out or only counted. A `cut` line that names only `source lines`
+  and `definition names` leaves nothing out; any other stage, a word the scorer does not know included, does.
 - The stated total is the `M lines` of the summary, and a warning is `changed since indexed:`, `not read (why):` with a
   list of files, or `not read:` with one. A file the list only counts (`N more`) is not named.
   A `not read (unparsed):` entry with lines (`path:N-M,N`) excuses only a missing fact that has one place in `at`, on
@@ -163,6 +164,9 @@ someone other than the implementer, stays outside the repository with its drawer
 passed with `--questions`; the implementer does not see it. The owner may add questions of their own.
 
 A run prints and records of the group `unseen` only the digest of each file and the number of answers per verdict.
-`--detail <file>` writes ids, verdicts and notes for the one who drew them, and says why a file does not load or a
-question could not be asked. It is not taken with `--not-worse-than`: such a command is refused before anything is read
-or written, so the comparison and the detail file are asked for in runs of their own.
+`--detail <file>` keeps for the one who drew them, in a new file (refused when it exists, lies in the git work tree of
+`--suite` or is the `--record` file), a JSON record a line as the run goes: the two executables and each private file,
+each unseen question's call before it is asked, its reply whole with the budget and how it was scored, why a file does
+not load or a question could not be asked, and `complete`, without which the run broke off. It is not taken with
+`--not-worse-than`: such a command is refused before anything is read or written, so the comparison and the detail file
+are asked for in runs of their own.

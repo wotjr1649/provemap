@@ -69,7 +69,7 @@ pub struct Answer {
     pub total: Option<u64>,
     /// The uses in a test file the answer gives as a count, without their numbers: per file, and whether `scoped`.
     pub counted: BTreeMap<(String, bool), u64>,
-    /// The answer itself says that something is open: a warning, an open place or `NOT complete`. Text form only.
+    /// The answer itself says that something is open: a warning, or in the text form an open place or `NOT complete`.
     pub open: bool,
 }
 
@@ -229,6 +229,13 @@ pub fn read(tool: &str, text: &str, is_error: bool, budget: usize) -> Answer {
                 .or_else(|| entry[0].as_str());
             a.warned.extend(path.map(str::to_owned));
         }
+        // Judged on the whole answer, as `complete` is: a warning the budget cut off still says something is open.
+        let list = &body[key.trim_matches(['"', ':'])];
+        a.open |= list["count"].as_u64().is_some_and(|n| n > 0)
+            || list
+                .as_array()
+                .or_else(|| list["files"].as_array())
+                .is_some_and(|l| !l.is_empty());
     }
     a.omitted = stated(text, "omitted", limit).and_then(|v| v.as_u64());
     a.cut = body["truncated"] == true || body["omitted"].as_u64().is_some_and(|n| n > 0);
