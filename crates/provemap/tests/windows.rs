@@ -2491,6 +2491,63 @@ fn explore_by_one_word_lists_a_document_that_fits_beside_the_count_then_written(
     assert_eq!(answer.chars().count(), 12_000, "{answer}");
 }
 
+/// A warning only the documents gave, with room for one path, names the shortest.
+#[test]
+fn explore_by_one_word_names_the_shortest_path_where_it_can_name_one() {
+    let f = Fixture::new();
+    let line = format!("  // {}\n", "x".repeat(190));
+    let code = format!("export function beacon_size() {{\n{}}}\n", line.repeat(32));
+    let headings: String = (0..29)
+        .map(|i| format!("# Beacon {i} {}\n", "x".repeat(223)))
+        .collect();
+    f.files(&[("src/a.ts", &code), ("docs/headings.md", &headings)]);
+    f.run("index");
+    let (_, before) = f.explore("beacon", "");
+    // the first of them in order is too long to be named where one path fits
+    let long = format!("docs/{}0.md", "b".repeat(150));
+    for path in [&long, "docs/z.md", "docs/zz.md"] {
+        f.files(&[(path, "")]);
+        fs::write(f.0.join("한글").join(path), b"\xc3\x28\n").unwrap();
+    }
+    f.run("index");
+    let (_, after) = f.explore("beacon", "");
+    let warned = "not read (unsupported_encoding): docs/z.md, 2 more\n";
+    assert!(after.contains(warned), "{after}");
+    let below = |answer: &str| answer.split_once('\n').unwrap().1.to_owned();
+    assert_eq!(below(&after).replace(warned, ""), below(&before), "{after}");
+    assert!(after.chars().count() <= 12_000, "{after}");
+}
+
+/// Behind the files, the documents have the whole budget less the qualifying lines that are written, here none.
+#[test]
+fn explore_by_one_word_lists_a_document_in_the_room_no_qualifier_takes() {
+    let f = Fixture::new();
+    let headings: String = (1..=30)
+        .map(|i| {
+            format!(
+                "# Beacon {i} {}\n",
+                "x".repeat(if i < 20 { 352 } else { 351 })
+            )
+        })
+        .collect();
+    f.files(&[
+        ("docs/headings.md", &headings),
+        ("docs/guide.md", "Nothing to see.\n"),
+    ]);
+    f.run("index");
+    f.files(&[("docs/guide.md", "beacon\n")]);
+    let (_, answer) = f.explore("beacon", "");
+    for expected in [
+        "\ndocuments:\n  document  docs/guide.md:1\n",
+        "\nchanged since indexed: docs/guide.md\n",
+    ] {
+        assert!(answer.contains(expected), "{expected:?}\n{answer}");
+    }
+    assert_eq!(answer.matches("  heading  ").count(), 30, "{answer}");
+    assert!(!answer.contains("everything below"), "{answer}");
+    assert_eq!(answer.chars().count(), 11_971, "{answer}");
+}
+
 /// The links of documents are the uses of a heading and of a file, which no name search finds where the link names
 /// neither: `(#start)` in the same file.
 #[test]

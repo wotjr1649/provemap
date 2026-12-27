@@ -269,6 +269,7 @@ pub(super) fn answer(
     header: impl Fn(bool) -> String,
     mut warnings: Warnings,
     budget: usize,
+    full: usize,
 ) -> Result<Option<Reply>> {
     let typed: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -499,10 +500,11 @@ pub(super) fn answer(
     for line in users.into_iter().flatten() {
         let _ = writeln!(text, "{line}");
     }
-    // the documents take what the answer by words leaves, with the warnings that only reading them gave
+    // the documents take what the answer by words leaves, with the warnings that only reading them gave; they count the
+    // qualifying lines that are written, so their limit is the whole one
     let forms =
         [render::FEW_SHOWN, 1].map(|most| render::warning_lines_beside(&before, &warnings, most));
-    let text = with_documents(&text, &notes, &forms, &dropped, &documents, behind, budget);
+    let text = with_documents(&text, &notes, &forms, &dropped, &documents, behind, full);
     Ok(Some(Reply {
         text,
         outcome: Outcome::Answered,

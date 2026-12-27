@@ -1443,8 +1443,9 @@ SEP      = two or more spaces
   after the users and in what the rest leaves of the budget: the answer by words loses nothing to them. A row that does
   not fit is counted and later ones that fit are listed. Only documents are read for these rows, so they give a
   `not read` line for a document and none for code; where such a line does not fit whole, it names fewer files and keeps
-  its reason and total. Where not even the shortest of these lines fit, the end of the answer makes room for them
-  (`everything below`).
+  its reason and total, naming the shortest path where one fits and none is named yet. Near the limit the answer can
+  still lose lines from its end, as where not even the shortest of these lines fit, and it says so
+  (`everything below`): nothing in it is wrong or left out without being said.
   Such an answer may take 12,000 characters, one with a view 4,000.
 - **State:** `building` until the first full pass and discovery are done, and while a pass runs: `.git/HEAD` is then
   in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,

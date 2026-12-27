@@ -188,7 +188,8 @@ fn composed(
         let by_words = view.is_none() && !file;
         if by_words
             && plain
-            && let Some(reply) = words::answer(&mut files, query, header, warnings.clone(), room)?
+            && let Some(reply) =
+                words::answer(&mut files, query, header, warnings.clone(), room, budget)?
         {
             return Ok(reply);
         }
@@ -206,7 +207,8 @@ fn composed(
         }
         if by_words
             && !plain
-            && let Some(reply) = words::answer(&mut files, query, header, warnings.clone(), room)?
+            && let Some(reply) =
+                words::answer(&mut files, query, header, warnings.clone(), room, budget)?
         {
             return Ok(reply);
         }

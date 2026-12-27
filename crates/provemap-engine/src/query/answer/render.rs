@@ -106,8 +106,8 @@ fn list(shown: Vec<String>, of: usize) -> String {
 }
 
 /// The warning lines of a cut answer that has those of `own` and then reads more, which `all` has: each line keeps the
-/// files `own` names, and of the others names as many as fill `most`, one at least where it names none yet. Its reason
-/// and its total stay.
+/// files `own` names, and of the others names as many as fill `most`, one at least where it names none yet, the
+/// shortest where `most` is one. Its reason and its total stay.
 pub(super) fn warning_lines_beside(own: &Warnings, all: &Warnings, most: usize) -> Vec<String> {
     // the head and the files of each line that lists files, in the order [warning_lines] names them
     let lists = |warnings: &Warnings| {
@@ -138,13 +138,12 @@ pub(super) fn warning_lines_beside(own: &Warnings, all: &Warnings, most: usize) 
             let mine = own.iter().find(|o| o.0 == *head).map_or(&[][..], |o| &o.1);
             let mut shown: Vec<String> = mine.iter().take(FEW_SHOWN).cloned().collect();
             let more = most.saturating_sub(shown.len());
-            shown.extend(
-                files
-                    .iter()
-                    .filter(|f| !mine.contains(f))
-                    .take(more)
-                    .cloned(),
-            );
+            let mut others: Vec<&String> = files.iter().filter(|f| !mine.contains(f)).collect();
+            if most == 1 {
+                // stable: the order of the line breaks a tie
+                others.sort_by_key(|f| f.chars().count());
+            }
+            shown.extend(others.into_iter().take(more).cloned());
             format!("{head}: {}", list(shown, files.len()))
         })
         .collect();
