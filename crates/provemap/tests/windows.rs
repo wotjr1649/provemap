@@ -1161,11 +1161,11 @@ fn explore_lists_the_linked_uses_and_their_users() {
         "{several}"
     );
     // a document names the word in a link, so it is not nothing
-    let (code, nothing) = f.explore("absent", "users");
-    assert_eq!(code, 4, "{nothing}");
+    let (code, named) = f.explore("absent", "users");
+    assert_eq!(code, 0, "{named}");
     assert!(
-        nothing.ends_with("no definition of absent; try rg\n"),
-        "{nothing}"
+        named.contains("\nno definition of absent; lines that contain it:\nguide.md\n"),
+        "{named}"
     );
     let (code, nothing) = f.explore("nowhere_at_all", "users");
     assert_eq!(code, 4, "{nothing}");
@@ -2175,6 +2175,379 @@ fn explore_finds_definitions_by_the_words_of_their_names() {
     );
 }
 
+/// A word without a capital, a digit or a mark that nothing defines and the text holds is answered from the text.
+#[test]
+fn explore_answers_a_plain_word_without_a_definition_from_the_text() {
+    let f = Fixture::new();
+    f.files(&[("docs/guide.md", "Run the `widget` member first.\n")]);
+    f.run("index");
+    for view in ["", "users", "impact"] {
+        let (code, answer) = f.explore("widget", view);
+        assert_eq!(code, 0, "{view}: {answer}");
+        assert!(
+            answer.contains("\nno definition of widget; lines that contain it:\ndocs/guide.md\n"),
+            "{view}: {answer}"
+        );
+    }
+    let (code, none) = f.explore("gadget", "");
+    assert_eq!(code, 4, "{none}");
+    assert!(none.ends_with("nothing matches gadget; try rg\n"), "{none}");
+    // the other views take a definition, and say that there is none
+    let (code, uses) = f.explore("widget", "uses");
+    assert_eq!(code, 4, "{uses}");
+    assert!(
+        uses.ends_with("no definition of widget; try rg\n"),
+        "{uses}"
+    );
+
+    f.files(&[
+        ("docs/more.md", "A widget, and another widget.\n"),
+        (
+            "src/a.ts",
+            "// the widget note\nexport const label = \"widget\";\nexport function go(box: any) {\n  box.widget();\n}\n",
+        ),
+    ]);
+    f.run("index");
+    for view in ["", "users", "impact"] {
+        let (code, answer) = f.explore("widget", view);
+        assert_eq!(code, 0, "{view}: {answer}");
+        for expected in [
+            "docs/guide.md\n",
+            "docs/more.md\n",
+            "src/a.ts\n",
+            "// the widget note",
+            "export const label = \"widget\";",
+            "box.widget();",
+        ] {
+            assert!(answer.contains(expected), "{view}: {expected:?}\n{answer}");
+        }
+    }
+
+    // a file that changed since it was indexed, and one that is new
+    f.files(&[
+        ("docs/guide.md", "\nRun the `widget` member last.\n"),
+        ("docs/new.md", "The widget is new.\n"),
+    ]);
+    for view in ["", "users", "impact"] {
+        let (code, answer) = f.explore("widget", view);
+        assert_eq!(code, 0, "{view}: {answer}");
+        for expected in [
+            "no indexed definition of widget; lines that contain it:\n",
+            "member last.",
+            "The widget is new.",
+            "docs/guide.md",
+        ] {
+            assert!(answer.contains(expected), "{view}: {expected:?}\n{answer}");
+        }
+    }
+}
+
+/// An answer by words to one word also lists the documents that hold the word itself.
+#[test]
+fn explore_by_one_word_lists_the_documents_that_hold_it() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "docs/guide.md",
+            "Run the `widget` member first.\nThen the widget again.\n",
+        ),
+        ("src/a.ts", "export function widget_size() {}\n"),
+    ]);
+    f.run("index");
+    let (code, answer) = f.explore("widget", "");
+    assert_eq!(code, 0, "{answer}");
+    let by_words = answer.find("\n1 definition matches widget; the first 1:\nwidget_size  ");
+    let documents = answer.find("\ndocuments:\n  document  docs/guide.md:1,2\n");
+    assert!(by_words.is_some() && by_words < documents, "{answer}");
+    // `users` of the word has no definition to answer about
+    let (code, users) = f.explore("widget", "users");
+    assert_eq!(code, 0, "{users}");
+    assert!(
+        users.contains("\nno definition of widget; definitions that start with it:\nwidget_size  "),
+        "{users}"
+    );
+    // a query of several words is answered as before
+    let (_, words) = f.explore("the widget size", "");
+    assert!(!words.contains("\ndocuments:\n"), "{words}");
+
+    // a document that changed, and more documents than the budget holds
+    f.files(&[("docs/guide.md", "\nThe widget moved.\n")]);
+    let (_, changed) = f.explore("widget", "");
+    assert!(changed.contains("graph 1, stale\n"), "{changed}");
+    assert!(
+        changed.contains("\n  document  docs/guide.md:2\n"),
+        "{changed}"
+    );
+    assert!(
+        changed.contains("\nchanged since indexed: docs/guide.md\n"),
+        "{changed}"
+    );
+    let long = "d".repeat(100);
+    for i in 0..150 {
+        f.files(&[(&format!("docs/{long}{i:03}.md"), "widget\n")]);
+    }
+    f.run("index");
+    let (_, cut) = f.explore("widget", "");
+    assert!(cut.chars().count() <= 12_000, "{}", cut.chars().count());
+    assert!(
+        cut.contains("\nwidget_size  function  src/a.ts:1\n"),
+        "{cut}"
+    );
+    assert!(cut.contains("\ncut: dropped further documents; "), "{cut}");
+    assert!(cut.contains("\nomitted 0 uses, "), "{cut}");
+    assert!(!cut.contains("everything below"), "{cut}");
+}
+
+/// A name that only starts with a folder's name does not take its answer; the word itself in the text does.
+#[test]
+fn explore_keeps_a_folder_where_only_a_longer_name_starts_with_it() {
+    let f = Fixture::new();
+    f.files(&[("port/helpers.ts", "export function portable() {}\n")]);
+    f.run("index");
+    for view in ["", "users", "impact"] {
+        let (code, answer) = f.explore("port", view);
+        assert_eq!(code, 4, "{view}: {answer}");
+        assert!(answer.contains("\nport/ is a folder; "), "{view}: {answer}");
+    }
+    f.files(&[("docs/guide.md", "Open the port first.\n")]);
+    f.run("index");
+    for view in ["", "users", "impact"] {
+        let (code, answer) = f.explore("port", view);
+        assert_eq!(code, 0, "{view}: {answer}");
+        for expected in [
+            "\nno definition of port; definitions that start with it:\nportable  ",
+            "\ndocs/guide.md\n",
+        ] {
+            assert!(answer.contains(expected), "{view}: {expected:?}\n{answer}");
+        }
+    }
+}
+
+/// The documents of an answer by words take what it leaves: it loses nothing to them.
+#[test]
+fn explore_by_one_word_takes_nothing_from_the_answer_by_words_for_its_documents() {
+    let f = Fixture::new();
+    let line = format!("  // {}\n", "x".repeat(190));
+    let code = format!("export function widget_size() {{\n{}}}\n", line.repeat(32));
+    let headings: String = (0..29)
+        // long enough that the answer by words, its bodies included, is just short of the budget
+        .map(|i| format!("# Widget {i} {}\n", "x".repeat(228)))
+        .collect();
+    f.files(&[("src/a.ts", &code), ("docs/many.md", &headings)]);
+    f.run("index");
+    let (_, before) = f.explore("widget", "");
+    assert!(before.contains("\n    20    // "), "{before}");
+    assert!(!before.contains("\ndocuments:\n"), "{before}");
+    f.files(&[("docs/guide.md", "Use widget here.\n")]);
+    f.run("index");
+    let (_, after) = f.explore("widget", "");
+    let below = |answer: &str| answer.split_once('\n').unwrap().1.to_owned();
+    let section = "documents:\n  document  docs/guide.md:1\n";
+    assert!(after.contains(section), "{after}");
+    assert_eq!(
+        below(&after).replace(section, ""),
+        below(&before),
+        "{after}"
+    );
+}
+
+/// A document row too long for what is left is counted, and those after it that fit are listed.
+#[test]
+fn explore_by_one_word_lists_the_documents_that_fit_past_one_that_does_not() {
+    let f = Fixture::new();
+    let line = format!("  // {}\n", "x".repeat(130));
+    let code = ["widget_size", "widget_color"]
+        .map(|name| format!("export function {name}() {{\n{}}}\n", line.repeat(20)))
+        .concat();
+    f.files(&[
+        ("src/a.ts", &code),
+        ("docs/aaaaaaaa.md", &"widget\n".repeat(3500)),
+        ("docs/guide.md", "Intro.\nThe widget.\n"),
+        ("docs/new.md", "widget\n"),
+    ]);
+    f.run("index");
+    let (_, answer) = f.explore("widget", "");
+    for expected in [
+        "\ndocuments:\n  document  docs/guide.md:2\n  document  docs/new.md:1\n",
+        "\ncut: dropped further documents; ",
+        "\nomitted 0 uses, 3500 other lines\n",
+    ] {
+        assert!(answer.contains(expected), "{expected:?}\n{answer}");
+    }
+    assert!(answer.chars().count() <= 12_000, "{answer}");
+}
+
+/// However full the answer by words is, a document is listed or counted.
+#[test]
+fn explore_by_one_word_drops_no_document_without_saying_so() {
+    let f = Fixture::new();
+    f.files(&[("docs/guide.md", "widget\n")]);
+    let (mut listed, mut counted) = (0, 0);
+    for long in 330..=375 {
+        let headings: String = (0..30)
+            .map(|i| format!("# Widget {i} {}\n", "x".repeat(long)))
+            .collect();
+        f.files(&[("docs/h.md", &headings)]);
+        f.run("index");
+        let (_, answer) = f.explore("widget", "");
+        assert!(answer.chars().count() <= 12_000, "{long}: {answer}");
+        if answer.contains("\n  document  docs/guide.md:1\n") {
+            listed += 1;
+        } else {
+            assert!(
+                answer.contains("\nomitted 0 uses, 1 other line\n"),
+                "{long}: {answer}"
+            );
+            counted += 1;
+        }
+    }
+    assert!(listed > 0 && counted > 0, "{listed} {counted}");
+}
+
+/// An answer by words reads the documents for its word, and warns of those, not of code it does not search.
+#[test]
+fn explore_by_one_word_warns_of_the_documents_it_could_not_read_only() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/a.ts", "export function widget_size() {}\n"),
+        ("src/bad.ts", ""),
+        ("docs/bad.md", ""),
+    ]);
+    fs::write(f.0.join("한글/src/bad.ts"), b"// \xc3\x28 widget\n").unwrap();
+    fs::write(f.0.join("한글/docs/bad.md"), b"\xc3\x28 widget\n").unwrap();
+    f.run("index");
+    let (_, answer) = f.explore("widget", "");
+    assert!(
+        answer.contains("\nnot read (unsupported_encoding): docs/bad.md\n"),
+        "{answer}"
+    );
+    assert!(!answer.contains("src/bad.ts"), "{answer}");
+}
+
+/// What reading the documents warns of takes what is left too: it names fewer files before the answer by words loses a
+/// line.
+#[test]
+fn explore_by_one_word_loses_nothing_to_the_warnings_of_its_documents() {
+    let f = Fixture::new();
+    let line = format!("  // {}\n", "x".repeat(190));
+    let code = format!("export function harbor_size() {{\n{}}}\n", line.repeat(32));
+    let headings: String = (0..29)
+        .map(|i| format!("# Harbor {i} {}\n", "x".repeat(220)))
+        .collect();
+    f.files(&[("src/a.ts", &code), ("docs/headings.md", &headings)]);
+    f.run("index");
+    let (_, before) = f.explore("harbor", "");
+    // documents no encoding reads, under names too long for three of them to fit
+    let bad: Vec<String> = (0..3)
+        .map(|i| format!("docs/{}{i}.md", "q".repeat(150)))
+        .collect();
+    for path in &bad {
+        f.files(&[(path, "")]);
+        fs::write(f.0.join("한글").join(path), b"\xc3\x28\n").unwrap();
+    }
+    f.run("index");
+    let (_, after) = f.explore("harbor", "");
+    let warned = format!("not read (unsupported_encoding): {}, 2 more\n", bad[0]);
+    assert!(after.contains(&warned), "{after}");
+    let below = |answer: &str| answer.split_once('\n').unwrap().1.to_owned();
+    assert_eq!(
+        below(&after).replace(&warned, ""),
+        below(&before),
+        "{after}"
+    );
+    assert!(after.chars().count() <= 12_000, "{after}");
+}
+
+/// The lines that count what is left out are measured as they are written: nine omitted lines take a digit less than
+/// ten.
+#[test]
+fn explore_by_one_word_lists_a_document_that_fits_beside_the_count_then_written() {
+    let f = Fixture::new();
+    let headings: String = (0..30)
+        .map(|i| {
+            format!(
+                "# Harbor {i} {}\n",
+                "x".repeat(if i < 14 { 351 } else { 350 })
+            )
+        })
+        .collect();
+    f.files(&[
+        ("docs/headings.md", &headings),
+        (
+            &format!("docs/00-{}.md", "w".repeat(180)),
+            &"harbor\n".repeat(9),
+        ),
+        ("docs/short.md", "harbor\n"),
+    ]);
+    f.run("index");
+    let (_, answer) = f.explore("harbor", "");
+    for expected in [
+        "\ndocuments:\n  document  docs/short.md:1\n",
+        "\nomitted 0 uses, 9 other lines\n",
+    ] {
+        assert!(answer.contains(expected), "{expected:?}\n{answer}");
+    }
+    assert!(!answer.contains("everything below"), "{answer}");
+    assert_eq!(answer.chars().count(), 12_000, "{answer}");
+}
+
+/// A warning only the documents gave, with room for one path, names the shortest.
+#[test]
+fn explore_by_one_word_names_the_shortest_path_where_it_can_name_one() {
+    let f = Fixture::new();
+    let line = format!("  // {}\n", "x".repeat(190));
+    let code = format!("export function beacon_size() {{\n{}}}\n", line.repeat(32));
+    let headings: String = (0..29)
+        .map(|i| format!("# Beacon {i} {}\n", "x".repeat(223)))
+        .collect();
+    f.files(&[("src/a.ts", &code), ("docs/headings.md", &headings)]);
+    f.run("index");
+    let (_, before) = f.explore("beacon", "");
+    // the first of them in order is too long to be named where one path fits
+    let long = format!("docs/{}0.md", "b".repeat(150));
+    for path in [&long, "docs/z.md", "docs/zz.md"] {
+        f.files(&[(path, "")]);
+        fs::write(f.0.join("한글").join(path), b"\xc3\x28\n").unwrap();
+    }
+    f.run("index");
+    let (_, after) = f.explore("beacon", "");
+    let warned = "not read (unsupported_encoding): docs/z.md, 2 more\n";
+    assert!(after.contains(warned), "{after}");
+    let below = |answer: &str| answer.split_once('\n').unwrap().1.to_owned();
+    assert_eq!(below(&after).replace(warned, ""), below(&before), "{after}");
+    assert!(after.chars().count() <= 12_000, "{after}");
+}
+
+/// Behind the files, the documents have the whole budget less the qualifying lines that are written, here none.
+#[test]
+fn explore_by_one_word_lists_a_document_in_the_room_no_qualifier_takes() {
+    let f = Fixture::new();
+    let headings: String = (1..=30)
+        .map(|i| {
+            format!(
+                "# Beacon {i} {}\n",
+                "x".repeat(if i < 20 { 352 } else { 351 })
+            )
+        })
+        .collect();
+    f.files(&[
+        ("docs/headings.md", &headings),
+        ("docs/guide.md", "Nothing to see.\n"),
+    ]);
+    f.run("index");
+    f.files(&[("docs/guide.md", "beacon\n")]);
+    let (_, answer) = f.explore("beacon", "");
+    for expected in [
+        "\ndocuments:\n  document  docs/guide.md:1\n",
+        "\nchanged since indexed: docs/guide.md\n",
+    ] {
+        assert!(answer.contains(expected), "{expected:?}\n{answer}");
+    }
+    assert_eq!(answer.matches("  heading  ").count(), 30, "{answer}");
+    assert!(!answer.contains("everything below"), "{answer}");
+    assert_eq!(answer.chars().count(), 11_971, "{answer}");
+}
+
 /// The links of documents are the uses of a heading and of a file, which no name search finds where the link names
 /// neither: `(#start)` in the same file.
 #[test]
@@ -2457,9 +2830,10 @@ fn explore_says_nothing_matches_only_where_nothing_has_it() {
         answer.ends_with("nothing matches retries; try rg\n"),
         "{answer}"
     );
-    let (_, answer) = f.explore("details", "users");
+    let (code, answer) = f.explore("details", "users");
+    assert_eq!(code, 0, "{answer}");
     assert!(
-        answer.ends_with("no definition of details; try rg\n"),
+        answer.contains("\nno definition of details; lines that contain it:\ndocs/use.md\n"),
         "{answer}"
     );
     for view in ["uses", "path", "outline", "drift"] {
@@ -5565,7 +5939,7 @@ fn explore_qualifies_what_it_says_is_not_there_beside_a_file_that_changed() {
     for (query, view, verdict) in [
         ("nowhere_at_all", "users", "nothing matches "),
         ("nowhere_at_all", "", "nothing matches "),
-        ("absent", "users", "no definition of "),
+        ("absent", "uses", "no definition of "),
         ("docs/notes.md", "users", "no line names "),
         ("docs/notes.md", "drift", "no drift in "),
         ("gone", "drift", "no indexed file under "),

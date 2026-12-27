@@ -183,7 +183,17 @@ fn composed(
             Some(views::Named::Indexed(_) | views::Named::Disk(_))
         );
         let slashed = !query.contains(char::is_whitespace) && query.contains(['/', '\\']);
-        if (file || free::is_name(query) || slashed)
+        // a plain word is matched against the words of names first: its lines answer it where no name holds it
+        let plain = !(file || free::is_name(query) || slashed);
+        let by_words = view.is_none() && !file;
+        if by_words
+            && plain
+            && let Some(reply) =
+                words::answer(&mut files, query, header, warnings.clone(), room, budget)?
+        {
+            return Ok(reply);
+        }
+        if (!plain || free::is_word(query))
             && let Some(reply) = free::text(
                 &mut files,
                 query,
@@ -195,9 +205,10 @@ fn composed(
         {
             return Ok(reply);
         }
-        if view.is_none()
-            && !file
-            && let Some(reply) = words::answer(&mut files, query, header, warnings.clone(), room)?
+        if by_words
+            && !plain
+            && let Some(reply) =
+                words::answer(&mut files, query, header, warnings.clone(), room, budget)?
         {
             return Ok(reply);
         }

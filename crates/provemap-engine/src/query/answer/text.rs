@@ -49,6 +49,15 @@ pub(super) fn within_cap(root: &Root, path: &str) -> bool {
 
 /// Loads every file a name could be used in, and warns of those that cannot be.
 pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>>> {
+    load_of(files, found, false)
+}
+
+/// [load], or of its files only the documents, by the same rules.
+pub(super) fn load_of(
+    files: &mut Files,
+    found: &mut Places,
+    documents_only: bool,
+) -> Result<Vec<Arc<Doc>>> {
     let stored = files.stored()?;
     let skipped: Vec<(String, String)> =
         serde_json::from_str(store::meta(files.c, "skipped")?.as_deref().unwrap_or("[]"))
@@ -65,14 +74,16 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
     let mut past_cap = vec![];
     // the code and documents past the indexing cap that can be read as text, new and recorded alike
     let mut big: Vec<&str> = vec![];
-    for path in (files.admitted.iter()).filter(|path| !known.contains(path.as_str())) {
+    let owners = crate::markdown::mixed();
+    let asked = |path: &str| !documents_only || owners.language(path).is_some_and(role::document);
+    for path in (files.admitted.iter()).filter(|path| !known.contains(path.as_str()) && asked(path))
+    {
         match super::disk::refused(root, path) {
             Some(why @ "too_large") => past_cap.push((path.clone(), why.to_owned())),
             _ => wanted.push((path.clone(), None, false)),
         }
     }
-    let owners = crate::markdown::mixed();
-    for (path, reason) in skipped.iter().chain(&past_cap) {
+    for (path, reason) in (skipped.iter().chain(&past_cap)).filter(|(path, _)| asked(path)) {
         let quoted = role::quotable(owners.language(path));
         match reason.as_str() {
             // Code and documents past the indexing cap are still text; one that is small now has changed.
@@ -125,10 +136,14 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
     wanted.extend(
         stored
             .iter()
+            .filter(|(_, info)| !documents_only || role::document(&info.language))
             .map(|(path, info)| (path.clone(), Some(info.clone()), false)),
     );
     wanted.sort_by(|a, b| a.0.cmp(&b.0));
-    files.retain(&wanted.iter().map(|w| w.0.as_str()).collect());
+    // only of every file is it known which kept texts belong to none
+    if !documents_only {
+        files.retain(&wanted.iter().map(|w| w.0.as_str()).collect());
+    }
     let paths: Vec<String> = wanted.iter().map(|w| w.0.clone()).collect();
     files.load_all(wanted);
     let mut docs = vec![];

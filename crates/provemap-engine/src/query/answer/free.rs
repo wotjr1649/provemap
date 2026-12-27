@@ -4,7 +4,7 @@
 use super::places::{Places, Use, edges_to, indirect, level_of, owner, rank};
 use super::source::{Files, Warnings};
 use super::subject::{self, Def, Subject};
-use super::text::{classify, is_source, load, occurrences, warn_of_data};
+use super::text::{classify, is_source, load, load_of, occurrences, warn_of_data};
 use super::views::{self, Named};
 use super::*;
 use crate::role;
@@ -143,6 +143,12 @@ pub(super) fn reach(
     Ok((head, rows))
 }
 
+/// Whether the query is one word: one token, no path, that holds a letter or a digit.
+pub(super) fn is_word(query: &str) -> bool {
+    !query.contains(|c: char| c.is_whitespace() || c == '/' || c == '\\')
+        && query.chars().any(char::is_alphanumeric)
+}
+
 /// Whether the query reads as a name: one token that holds a capital letter, a digit, `_`, `-` or `.`, and is no path.
 pub(super) fn is_name(query: &str) -> bool {
     !query.contains(|c: char| c.is_whitespace() || c == '/' || c == '\\')
@@ -237,8 +243,13 @@ pub(super) fn users(files: &mut Files, keys: &[&Key], warnings: &mut Warnings) -
 }
 
 /// The lines documents mention `name` on, one row for each document with the number of lines it holds.
-fn mentions(files: &mut Files, name: &str, found: &mut Places) -> Result<Vec<(String, usize)>> {
-    let mut docs = load(files, found)?;
+pub(super) fn mentions(
+    files: &mut Files,
+    name: &str,
+    documents_only: bool,
+    found: &mut Places,
+) -> Result<Vec<(String, usize)>> {
+    let mut docs = load_of(files, found, documents_only)?;
     docs.retain(|d| d.is_document());
     let mut rows = vec![];
     for doc in docs {
@@ -307,7 +318,7 @@ pub(super) fn overview(
         warnings,
         ..Places::default()
     };
-    let documents = mentions(files, &name, &mut found)?;
+    let documents = mentions(files, &name, false, &mut found)?;
     let mut used = vec![];
     for (level, def) in &users {
         let line = subject::line(files, def, &mut found.warnings)?;
@@ -554,6 +565,8 @@ pub(super) fn text(
     };
     let docs = load(files, &mut found)?;
     let mut owners = Owners::default();
+    // whether a line of some file has the name itself
+    let mut held = false;
     // the lines are placed as the uses of a definition are, so that the answer is cut as one of `users` is
     for doc in &docs {
         let mut at: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -563,6 +576,7 @@ pub(super) fn text(
         if at.is_empty() {
             continue;
         }
+        held = true;
         if doc.changed {
             found.warnings.changed(&doc.path);
         }
@@ -607,7 +621,9 @@ pub(super) fn text(
             );
         }
     }
-    if found.uses.is_empty() && lines.is_empty() && found.data.0 == 0 {
+    // a folder is no name where the text does not hold the word itself: one that only starts with it is another
+    let folder = matches!(named, Some(Named::Folder(_))) && !is_name(query);
+    if found.uses.is_empty() && lines.is_empty() && found.data.0 == 0 || folder && !held {
         warn_of_data(files, &found.unread_data, &mut found.warnings)?;
         // what this look could not read still holds for the answer that comes instead
         *seen = found.warnings;

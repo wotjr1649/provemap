@@ -179,9 +179,12 @@ could change that answer.
   every graph arm failed on such a comment. "No users" is said only when links, `possible` users and unlinked lines
   are all zero. Matching lines in `data` files are only counted.
 - **A name without a definition** (an environment variable, a setting, a key) is answered from the text.
-  - When: the query is one token without spaces that holds a capital letter, a digit, `_`, `-` or `.`; it is no path;
+  - When: the query is one token without spaces that holds a letter, a digit, `_`, `-` or `.`; it is no path;
     and it reaches no definition in any form of "Any reasonable target works", an import alias included, case
     included. Definitions that only start with it are listed first.
+  - A token without a capital letter, a digit, `_`, `-` or `.` is matched by "Words" first where no view is asked;
+    that answer also lists the lines of documents that hold the token. Where no words match, and for `users` and
+    `impact`, it is answered from the text.
   - What: the lines of indexed code and document files that contain the token with no letter, digit or `_` beside it,
     grouped as in a view, in the order of the roles, and marked `text`. They are not links and count in no path, impact
     or link total. `users` and `impact` give the same answer; the other views say that there is no definition.
