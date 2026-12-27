@@ -574,7 +574,9 @@ mod tests {
             lines
         };
         let size = |lines: &[String]| lines.iter().map(|l| l.len() + 1).sum::<usize>();
-        let cases: [(&[&str], &[(String, usize)], bool); 4] = [
+        // the stages of the answer by words, the rows of the documents, and whether reading them warned
+        type Case<'a> = (&'a [&'a str], &'a [(String, usize)], bool);
+        let cases: [Case; 4] = [
             (&[], &documents, false),
             (&["source lines"], &documents, true),
             (&[], &documents[..2], false),
