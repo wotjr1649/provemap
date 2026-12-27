@@ -294,6 +294,16 @@ and missing answers of the group. If it has seen more, a new list is drawn befor
 outside the repository, kept by the one who drew it with the digest that the run records, and no text of a session
 enters the repository. The owner may add questions of their own.
 
+**Commissioned sessions.** The searches and file reads may also come from sessions started for this purpose, in which an
+agent investigates a public issue of one of the four trees with the host's own search and read tools, but only under a
+procedure that passed an independent review and that the owner approved before the first session. The procedure fixes
+beforehand how many tasks each tree it covers gets, every issue that is eligible, by conditions a script checks, one
+random order of them within each tree, and the full list of tasks, taken from the front of each order. All tasks have
+the same text except for the issue, which is put in as data; the text names neither this suite nor a way to search. A
+task is started at most once, and none is replaced or added. The exclusions above hold, and only what the agent searched
+for or read counts, not the issue or its answer. status.md names, for the whole collection, the trees and the kind of
+session; what a scored run prints does not change.
+
 **G5's limits** are kept although no run has met them all; plan.md, "What the profile showed", says what is needed.
 
 **G5 tightens.** Warm file cache. The value is the median of five full builds, and the median p95 of five batches of 20
