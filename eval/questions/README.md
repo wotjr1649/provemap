@@ -105,6 +105,9 @@ as today's compact JSON. The rules above are the same for both. In the text form
   scorer does not know included, does.
 - The stated total is the `M lines` of the summary, and a warning is `changed since indexed:`, `not read (why):` with a
   list of files, or `not read:` with one. A file the list only counts (`N more`) is not named.
+  A `not read (unparsed):` entry with lines (`path:N-M,N`) excuses only a missing fact that has one place in `at`, on
+  one of those lines (lines only counted and a list that does not read cover nothing), so no fact with several places or
+  a bare path and no line under `file`.
 - A last line without its newline is torn and does not count.
 
 ## Writing a question

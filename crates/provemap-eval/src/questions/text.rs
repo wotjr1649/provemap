@@ -101,32 +101,68 @@ fn count(s: &str, noun: &str) -> Option<u64> {
     rest.starts_with(noun).then(|| n.parse().ok())?
 }
 
-/// The paths of `path{, path}[, N more]`; nothing when the list is not of that form.
-fn unread(mut list: &str) -> Option<Vec<String>> {
-    let mut paths = vec![];
+/// `s` cut before its first `, `.
+fn item(s: &str) -> (&str, &str) {
+    s.split_at(s.find(", ").unwrap_or(s.len()))
+}
+
+/// The entries of `path{, path}[, N more]`; nothing when the list is not of that form. When `ranged`, a path may be
+/// followed by `:` and the list of its lines, which is returned as written; a bare path holds no `:` of its own.
+fn unread(mut list: &str, ranged: bool) -> Option<Vec<(String, Option<&str>)>> {
+    let mut entries = vec![];
     loop {
-        let (path, rest) = if list.starts_with('"') {
-            token(list)?
+        let (path, lines, rest) = if list.starts_with('"') {
+            let (path, rest) = token(list)?;
+            match rest.strip_prefix(':').filter(|_| ranged) {
+                Some(lines) => {
+                    let (lines, rest) = item(lines);
+                    (path, Some(lines), rest)
+                }
+                None => (path, None, rest),
+            }
         } else {
-            let (path, rest) = list.split_at(list.find(", ").unwrap_or(list.len()));
-            if path.is_empty() || path.contains(' ') {
+            let (entry, rest) = item(list);
+            let (path, lines) = match entry.split_once(':').filter(|_| ranged) {
+                Some((path, lines)) => (path, Some(lines)),
+                None => (entry, None),
+            };
+            if path.is_empty() || entry.contains(' ') {
                 return None;
             }
-            (path.to_owned(), rest)
+            (path.to_owned(), lines, rest)
         };
-        paths.push(path);
+        entries.push((path, lines));
         if rest.is_empty() {
-            return Some(paths);
+            return Some(entries);
         }
         list = rest.strip_prefix(", ")?;
-        // The files only counted are not named.
-        if list
-            .strip_suffix(" more")
-            .is_some_and(|n| n.parse::<u64>().is_ok())
+        // What is only counted is not named.
+        if let Some(n) = list.strip_suffix(" more")
+            && n.parse::<u64>().is_ok()
         {
-            return Some(paths);
+            // A count of lines is a positive number in digits: with another the entry says nothing.
+            if lines.is_some() && positive(n).is_none() {
+                entries.pop();
+            }
+            return Some(entries);
         }
     }
+}
+
+/// A positive number written in digits only: `parse` alone would take a sign.
+fn positive(s: &str) -> Option<u64> {
+    let digits = s.bytes().all(|b| b.is_ascii_digit());
+    s.parse().ok().filter(|&n| digits && n > 0)
+}
+
+/// The ranges of `N{,N}`, where an item may be `N-M`; nothing when one is no line or no range of lines.
+fn ranges(list: &str) -> Option<Vec<(u64, u64)>> {
+    list.split(',')
+        .map(|range| {
+            let (first, last) = range.split_once('-').unwrap_or((range, range));
+            Some((positive(first)?, positive(last)?)).filter(|(first, last)| first <= last)
+        })
+        .collect()
 }
 
 /// The name a fact writes: the last segment of a qualified one.
@@ -451,6 +487,20 @@ impl Reader {
         Some(())
     }
 
+    /// The files of a warning's list; a file it gives lines of is warned at those lines only.
+    fn warn(&mut self, list: &str, ranged: bool) {
+        for (path, lines) in unread(list, ranged).into_iter().flatten() {
+            match lines {
+                None => self.a.warned.push(path),
+                Some(lines) => {
+                    for (first, last) in ranges(lines).into_iter().flatten() {
+                        self.a.warned_lines.push((path.clone(), first, last));
+                    }
+                }
+            }
+        }
+    }
+
     fn statement(&mut self, line: &str) {
         // Before the words a statement starts with: an alias may be named like one.
         if self.alias(line).is_some() {
@@ -489,7 +539,8 @@ impl Reader {
             && matches!(self.view.as_str(), "" | "path")
         {
             self.rows = Rows::Passed;
-        } else if line.contains(" more indirect user") {
+        } else if count(line, "more indirect user").is_some() {
+            // Anchored at the start: the path of a warning may hold the words.
             self.a.cut = true;
         } else if line.starts_with("no user (") {
             self.rows = Rows::NoUser;
@@ -501,11 +552,12 @@ impl Reader {
             self.also_named(rest);
         } else if let Some(rest) = line.strip_prefix("not read (") {
             self.a.open = true;
-            let paths = rest.split_once("): ").and_then(|(_, list)| unread(list));
-            self.a.warned.extend(paths.into_iter().flatten());
+            if let Some((why, list)) = rest.split_once("): ") {
+                self.warn(list, why == "unparsed");
+            }
         } else if let Some(list) = line.strip_prefix("changed since indexed: ") {
             self.a.open = true;
-            self.a.warned.extend(unread(list).into_iter().flatten());
+            self.warn(list, false);
         } else if let Some(path) = line.strip_prefix("not read: ") {
             self.a.open = true;
             self.a.warned.extend(token(path).map(|t| t.0));
