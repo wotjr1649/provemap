@@ -2617,9 +2617,10 @@ fn a_ranged_unparsed_warning_excuses_only_the_lines_it_gives() {
         // ranges that are only counted cover nothing
         (1, "src/a.rs:1-2, 3 more", P),
         (5, "src/a.rs:1-2, 3 more", W),
-        (5, "src/b.rs:1, 2 more, src/a.rs:5", P),
-        (5, "src/b.rs:1, 2 more, src/a.rs:5, 4 more", P),
-        (5, "src/a.rs:5, 2 more, src/b.rs:1", P),
+        // a count of lines ends the line: one that goes on names nothing
+        (5, "src/b.rs:1, 2 more, src/a.rs:5", W),
+        (5, "src/b.rs:1, 2 more, src/a.rs:5, 4 more", W),
+        (5, "src/a.rs:5, 2 more, src/b.rs:1", W),
         // another file's range
         (5, "src/b.rs:4-6", W),
         (5, "a.rs:4-6", W),
@@ -2740,4 +2741,70 @@ fn complete_and_a_wrong_link_beside_a_covering_warning_stay_wrong() {
     assert_eq!(said(&q, &complete), Verdict::Wrong);
     let linked = format!("src/c.rs\n  f  9  exact\n{warning}");
     assert_eq!(said(&q, &linked), Verdict::Wrong);
+}
+
+#[test]
+fn a_file_after_a_count_of_lines_is_not_named_for_a_bare_path() {
+    let q = line_facts(&[("b.rs", "f")]);
+    let verdict = |list: &str| said(&q, &format!("not read (unparsed): {list}\n"));
+    assert_eq!(verdict("a.rs:5, 2 more, b.rs"), Verdict::Wrong);
+    // With no count between them the second path is a file as any other.
+    assert_eq!(verdict("a.rs:5, b.rs"), Verdict::Partial);
+}
+
+#[test]
+fn a_file_after_a_count_of_lines_is_not_named_for_a_file_entry() {
+    let q = small(
+        "users",
+        "total = 2\n",
+        "fact = [ { at = [\"c.rs:1\"], symbol = \"f\" } ]\nfile = [ { path = \"b.rs\", lines = [5] } ]",
+    );
+    let verdict = |list: &str| {
+        let answer = format!(
+            "explore f view=users  graph 1, current\nc.rs\n  f  1  exact\nnot read (unparsed): {list}\n"
+        );
+        score(&q, &text(&answer)).verdict
+    };
+    assert_eq!(verdict("a.rs:5, 2 more, b.rs"), Verdict::Wrong);
+    assert_eq!(verdict("a.rs:5, b.rs"), Verdict::Partial);
+}
+
+#[test]
+fn a_count_of_lines_is_a_positive_number_in_digits() {
+    let q = line_facts(&[("a.rs:5", "f")]);
+    let verdict = |list: &str| said(&q, &format!("not read (unparsed): {list}\n"));
+    assert_eq!(verdict("a.rs:5, 2 more"), Verdict::Partial);
+    let lists = [
+        "a.rs:5, +2 more",
+        "a.rs:5, 0 more",
+        "a.rs:5, 00 more",
+        "a.rs:5, -2 more",
+        "a.rs:5, two more",
+        "a.rs:5,  more",
+        "\"a.rs\":5, +2 more",
+    ];
+    let credited: Vec<&str> = (lists.into_iter())
+        .filter(|list| verdict(list) != Verdict::Wrong)
+        .collect();
+    assert!(credited.is_empty(), "credited: {credited:?}");
+    // A list of paths alone is counted as before.
+    let q = line_facts(&[("a.rs:5", "f"), ("b.rs:5", "g")]);
+    let alone = "not read (too_large): a.rs, b.rs, +2 more\n";
+    assert_eq!(said(&q, alone), Verdict::Partial);
+}
+
+#[test]
+fn a_path_with_the_words_of_a_count_keeps_its_ranges() {
+    let q = line_facts(&[("src/a more indirect users.ts:4", "f")]);
+    let warning = "not read (unparsed): \"src/a more indirect users.ts\":3-4\n";
+    assert_eq!(said(&q, warning), Verdict::Partial);
+    let answer = format!(
+        "explore \"src/a more indirect users.ts\" view=outline  graph 1, current\n{warning}"
+    );
+    let outline = small(
+        "outline",
+        "",
+        "fact = [ { at = [\"src/a more indirect users.ts:4\"], symbol = \"f\" } ]",
+    );
+    assert_eq!(score(&outline, &text(&answer)).verdict, Verdict::Partial);
 }

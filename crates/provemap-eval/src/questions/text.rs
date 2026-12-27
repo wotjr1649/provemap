@@ -136,32 +136,31 @@ fn unread(mut list: &str, ranged: bool) -> Option<Vec<(String, Option<&str>)>> {
             return Some(entries);
         }
         list = rest.strip_prefix(", ")?;
-        // What is only counted is not named: files at the end, or lines of a file with another file after them.
-        let (head, after) = item(list);
-        if head
-            .strip_suffix(" more")
-            .is_some_and(|n| n.parse::<u64>().is_ok())
+        // What is only counted is not named.
+        if let Some(n) = list.strip_suffix(" more")
+            && n.parse::<u64>().is_ok()
         {
-            if after.is_empty() {
-                return Some(entries);
+            // A count of lines is a positive number in digits: with another the entry says nothing.
+            if lines.is_some() && positive(n).is_none() {
+                entries.pop();
             }
-            lines?;
-            list = after.strip_prefix(", ")?;
+            return Some(entries);
         }
     }
 }
 
+/// A positive number written in digits only: `parse` alone would take a sign.
+fn positive(s: &str) -> Option<u64> {
+    let digits = s.bytes().all(|b| b.is_ascii_digit());
+    s.parse().ok().filter(|&n| digits && n > 0)
+}
+
 /// The ranges of `N{,N}`, where an item may be `N-M`; nothing when one is no line or no range of lines.
 fn ranges(list: &str) -> Option<Vec<(u64, u64)>> {
-    // `parse` would take a sign.
-    let line = |n: &str| {
-        let digits = n.bytes().all(|b| b.is_ascii_digit());
-        n.parse::<u64>().ok().filter(|&n| digits && n > 0)
-    };
     list.split(',')
         .map(|range| {
             let (first, last) = range.split_once('-').unwrap_or((range, range));
-            Some((line(first)?, line(last)?)).filter(|(first, last)| first <= last)
+            Some((positive(first)?, positive(last)?)).filter(|(first, last)| first <= last)
         })
         .collect()
 }
@@ -540,7 +539,8 @@ impl Reader {
             && matches!(self.view.as_str(), "" | "path")
         {
             self.rows = Rows::Passed;
-        } else if line.contains(" more indirect user") {
+        } else if count(line, "more indirect user").is_some() {
+            // Anchored at the start: the path of a warning may hold the words.
             self.a.cut = true;
         } else if line.starts_with("no user (") {
             self.rows = Rows::NoUser;
