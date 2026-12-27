@@ -1,12 +1,20 @@
 //! `--detail`: what is kept of each unseen question, and that nothing of one gets out by any other way. The runs are
 //! whole `run`s in a child of the test binary, so that what reaches stdout and stderr is what a user would see.
 
-use super::super::{evidence::Evidence, hidden, scored};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+use super::super::suite::{Call, load};
+use super::super::{Options, evidence::Evidence, hidden, judge, run, scored};
+use crate::serve::Scratch;
 
 /// A record that cannot be written stops the run before the question it was for is asked.
 #[test]
 fn a_record_that_cannot_be_written_stops_the_run() {
-    let dir = crate::serve::Scratch::new("test-unwritten").unwrap();
+    let dir = Scratch::new("test-unwritten").unwrap();
     let path = dir.0.join("detail.jsonl");
     std::fs::write(&path, "").unwrap();
     // opened for reading only
@@ -14,10 +22,11 @@ fn a_record_that_cannot_be_written_stops_the_run() {
     let mut q = super::question();
     q.group = "unseen".into();
     let mut asked = false;
-    let out = scored(&q, Some(&evidence), |_| {
+    let call = |_: &Call| {
         asked = true;
         Ok(("s3cret".to_owned(), false))
-    });
+    };
+    let out = scored(&q, Some(&evidence), call, judge);
     let said = format!("{:#}", out.err().unwrap());
     assert!(said.contains("could not be written"), "{said}");
     assert!(!asked);
@@ -28,6 +37,267 @@ fn a_record_that_cannot_be_written_stops_the_run() {
         said.contains("could not be written") && !said.contains("s3cret"),
         "{said}"
     );
+}
+
+fn records_of(path: &Path) -> Vec<Value> {
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.ends_with('\n'), "{text}");
+    text.lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect()
+}
+
+fn kinds(records: &[Value]) -> Vec<String> {
+    records
+        .iter()
+        .map(|r| {
+            let kind = r["record"].as_str().unwrap_or("?");
+            match r["id"].as_str() {
+                Some(id) => format!("{kind} {id}"),
+                None => kind.to_owned(),
+            }
+        })
+        .collect()
+}
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Review 46, R46.1: a path can hold the name of a private file.
+#[test]
+fn a_refusal_of_the_detail_file_names_no_path() {
+    let dir = Scratch::new("test-unnamed").unwrap();
+    let there = dir.0.join("s3cretTree.toml");
+    std::fs::write(&there, "keep me\n").unwrap();
+    for (path, cause) in [
+        (there.clone(), ErrorKind::AlreadyExists),
+        (dir.0.join("s3cretFolder/detail.jsonl"), ErrorKind::NotFound),
+    ] {
+        let error = Evidence::create(&path, &dir.0, None).err().unwrap();
+        let said = format!("{error:?}");
+        assert!(!said.contains("s3cret"), "{said}");
+        let io = error.root_cause().downcast_ref::<std::io::Error>();
+        assert_eq!(io.map(std::io::Error::kind), Some(cause), "{said}");
+    }
+    assert_eq!(std::fs::read_to_string(&there).unwrap(), "keep me\n");
+}
+
+/// A work tree that holds a suite, and a folder apart from it.
+fn work_tree(name: &str) -> Scratch {
+    let dir = Scratch::new(name).unwrap();
+    for sub in ["wt", "wt/.git", "wt/suite", "apart"] {
+        std::fs::create_dir(dir.0.join(sub)).unwrap();
+    }
+    dir
+}
+
+/// Review 46, R46.2.
+#[test]
+fn a_refusal_deletes_nothing() {
+    let dir = work_tree("test-undeleted");
+    let suite = dir.0.join("wt/suite");
+    // the record is the same file, which the system can say only once the file is there
+    let both = dir.0.join("apart/both");
+    let error = Evidence::create(&both, &suite, Some(&both)).err().unwrap();
+    assert!(error.to_string().contains("same file"), "{error:#}");
+    assert_eq!(std::fs::read(&both).unwrap(), b"");
+    // what stands at a refused path is left as it is, and nothing is made in the work tree
+    let there = dir.0.join("wt/there");
+    std::fs::write(&there, "keep me\n").unwrap();
+    assert!(Evidence::create(&there, &suite, None).is_err());
+    assert_eq!(std::fs::read_to_string(&there).unwrap(), "keep me\n");
+    let new = dir.0.join("wt/new");
+    assert!(Evidence::create(&new, &suite, None).is_err());
+    assert!(!new.exists());
+}
+
+/// Review 46, R46.2: a path that does not resolve is not one with no file.
+#[test]
+fn a_record_that_does_not_resolve_is_an_error() {
+    let dir = work_tree("test-unresolved");
+    let below = dir.0.join("apart/file");
+    std::fs::write(&below, "").unwrap();
+    let record = if cfg!(windows) {
+        dir.0.join("apart/a<b")
+    } else {
+        below.join("under")
+    };
+    let detail = dir.0.join("apart/detail");
+    let out = Evidence::create(&detail, &dir.0.join("wt/suite"), Some(&record));
+    assert!(out.is_err_and(|e| format!("{e:#}").contains("--record")));
+}
+
+/// A question file of one question, whose id begins with the name of its tree.
+fn question_file(tree: &str, repository: &str, group: &str) -> String {
+    format!(
+        "tree = \"{tree}\"\nrepository = \"{repository}\"\ncommit = \"{}\"\nlicence = \"MIT\"\ngroup = \"{group}\"\n\
+         [[question]]\nid = \"{tree}1\"\ntype = \"Q1\"\nstep = 1\ntext = \"t\"\nquery = \"q\"\n\
+         fact = [ {{ at = [\"a.rs:1\"], symbol = \"f\" }} ]\n",
+        "0".repeat(40)
+    )
+}
+
+/// A public suite and a private file, and the options of a run that stops before anything is asked.
+fn unasked(name: &str) -> (Scratch, Options) {
+    let dir = Scratch::new(name).unwrap();
+    std::fs::create_dir(dir.0.join("suite")).unwrap();
+    let public = question_file("pub", "r", "recorded");
+    std::fs::write(dir.0.join("suite/pub.toml"), public).unwrap();
+    let private = question_file("s3cretTree", "r", "unseen");
+    std::fs::write(dir.0.join("unseen.toml"), private).unwrap();
+    let options = Options {
+        suite: dir.0.join("suite"),
+        questions: vec![dir.0.join("unseen.toml")],
+        repos: Vec::new(),
+        bin: dir.0.join("no-provemap"),
+        corpora: root().join("eval/corpora.toml"),
+        step: None,
+        not_worse_than: None,
+        record: None,
+        detail: None,
+    };
+    (dir, options)
+}
+
+/// Review 46, R46.3.
+#[test]
+fn a_repo_that_does_not_read_is_not_quoted_beside_a_private_file() {
+    let (dir, mut o) = unasked("test-mapping");
+    o.repos = vec!["s3cretTree".into()];
+    let kept = dir.0.join("detail.jsonl");
+    for detail in [None, Some(kept.clone())] {
+        o.detail = detail;
+        let error = run(&o).unwrap_err();
+        let said = format!("{error:?}");
+        assert!(
+            !said.contains("s3cret") && said.contains("--detail"),
+            "{said}"
+        );
+    }
+    let records = records_of(&kept);
+    let why = records.last().unwrap()["error"].as_str().unwrap();
+    assert!(why.contains("--repo s3cretTree: expected"), "{why}");
+    // without a private file it is told, as before
+    o.questions.clear();
+    o.detail = None;
+    o.repos = vec!["broken".into()];
+    let said = run(&o).unwrap_err().to_string();
+    assert_eq!(said, "--repo broken: expected <tree>=<path>");
+}
+
+/// Review 46, R46.4: unseen questions come by `--questions` only.
+#[test]
+fn unseen_questions_in_the_suite_directory_are_refused_without_a_word_of_them() {
+    let (dir, o) = unasked("test-inside");
+    let file = o.suite.join("private.toml");
+    let whole = question_file("s3cretTree", "r", "unseen");
+    let head = whole.split("[[question]]").next().unwrap().to_owned();
+    let cases = [
+        whole.clone(),
+        // the group of the file, and a question of another
+        format!("{whole}group = \"recorded\"\n"),
+        // one unseen question in a file that is not of the group
+        question_file("s3cretTree", "r", "recorded") + "group = \"unseen\"\n",
+        head,
+        // fails a check that would quote the id
+        whole.replace("Q1", "s3cretType"),
+        // does not load at all
+        "tree = \"s3cretTree\ngroup = \"unseen\"\n".to_owned(),
+    ];
+    for text in cases {
+        std::fs::write(&file, &text).unwrap();
+        let error = load(&o.suite, &[]).err().unwrap_or_else(|| {
+            panic!("taken: {text}");
+        });
+        let said = format!("{error:?}");
+        assert!(!said.contains("s3cret"), "{said}");
+        assert!(said.contains("--questions"), "{said}");
+    }
+    // what is wrong with a public file is still told
+    std::fs::write(&file, "tree = \"pub\n").unwrap();
+    let said = format!("{:#}", load(&o.suite, &[]).err().unwrap());
+    assert!(said.contains("private.toml"), "{said}");
+    drop(dir);
+}
+
+/// Review 46, R46.6: the child's side panics while it scores a reply.
+#[test]
+fn a_panic_on_an_unseen_reply_tells_only_that_it_happened_and_the_reply_is_kept() {
+    const AT: &str = "PROVEMAP_EVAL_TEST_PANIC";
+    const GROUP: &str = "PROVEMAP_EVAL_TEST_GROUP";
+    if let Ok(at) = std::env::var(AT) {
+        let at = PathBuf::from(at);
+        let evidence = Evidence::create(&at, at.parent().unwrap(), None).unwrap();
+        let mut q = super::question();
+        q.group = std::env::var(GROUP).unwrap();
+        let call = |_: &Call| Ok(("s3cretReply".to_owned(), false));
+        let _ = scored(&q, Some(&evidence), call, |_, _, text, _| {
+            panic!("cannot score {text}")
+        });
+        return;
+    }
+    let dir = Scratch::new("test-panic").unwrap();
+    for group in ["unseen", "added"] {
+        let kept = dir.0.join(group);
+        let name = "questions::tests::detail::a_panic_on_an_unseen_reply_tells_only_that_it_happened_and_the_reply_is_kept";
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture", "--test-threads=1"])
+            .env(AT, &kept)
+            .env(GROUP, group)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let said = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        if group == "unseen" {
+            assert!(
+                !said.contains("s3cret") && said.contains("panicked"),
+                "{said}"
+            );
+            let records = records_of(&kept);
+            assert_eq!(kinds(&records), ["ask X1", "reply X1"]);
+            assert_eq!(records[1]["text"], "s3cretReply");
+        } else {
+            // any other panic is told as usual
+            assert!(said.contains("cannot score s3cretReply"), "{said}");
+        }
+    }
+}
+
+/// Review 46, R46.7.
+#[test]
+fn the_checks_and_the_public_texts_stay_in_their_order() {
+    let (dir, mut o) = unasked("test-order");
+    let held = crate::corpora::load(&o.corpora).unwrap();
+    let held = held.iter().find(|c| c.held_out).unwrap();
+    // a held-out tree is refused before a `--repo` is read
+    let public = question_file("pub", &held.repository, "recorded");
+    std::fs::write(o.suite.join("pub.toml"), public).unwrap();
+    let questions = std::mem::take(&mut o.questions);
+    o.repos = vec!["broken".into()];
+    let said = format!("{:#}", run(&o).unwrap_err());
+    assert!(
+        said.starts_with("pub: ") && said.ends_with("is a held-out corpus"),
+        "{said}"
+    );
+    // a step says all the public suite lacks, and of a private tree only that its `--repo` is missing
+    let public = question_file("pub", "r", "recorded");
+    std::fs::write(o.suite.join("pub.toml"), public).unwrap();
+    o.questions = questions;
+    o.repos.clear();
+    o.step = Some(1);
+    let said = format!("{:#}", run(&o).unwrap_err());
+    for part in [
+        "recorded: 1 of 31",
+        "added: 0 of at least 12",
+        "--repo pub=<path>",
+        "--repo <tree>=<path> of a file given with --questions",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("s3cret"), "{said}");
+    drop(dir);
 }
 
 #[cfg(windows)]
@@ -41,6 +311,7 @@ mod runs {
     use super::super::super::score::{read, score};
     use super::super::super::suite::load;
     use super::super::super::{Options, run};
+    use super::{kinds, records_of, root};
     use crate::serve::Scratch;
 
     const ARGS: &str = "PROVEMAP_EVAL_TEST_ARGS";
@@ -226,29 +497,8 @@ mod runs {
         }
 
         fn records(&self, name: &str) -> Vec<Value> {
-            let text = self.read(name);
-            assert!(text.ends_with('\n'), "{text}");
-            text.lines()
-                .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
-                .collect()
+            records_of(&self.path(name))
         }
-    }
-
-    fn root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-    }
-
-    fn kinds(records: &[Value]) -> Vec<String> {
-        records
-            .iter()
-            .map(|r| {
-                let kind = r["record"].as_str().unwrap_or("?");
-                match r["id"].as_str() {
-                    Some(id) => format!("{kind} {id}"),
-                    None => kind.to_owned(),
-                }
-            })
-            .collect()
     }
 
     fn sha(path: &Path) -> String {
@@ -313,14 +563,17 @@ mod runs {
             "file",
             "ask s3cretId1",
             "reply s3cretId1",
+            "score s3cretId1",
             "ask s3cretId2",
             "reply s3cretId2",
+            "score s3cretId2",
             "ask s3cretId3",
             "reply s3cretId3",
+            "score s3cretId3",
             "complete",
         ];
         assert_eq!(kinds(&kept), order);
-        assert_eq!(kept[8]["questions"], 3);
+        assert_eq!(kept[11]["questions"], 3);
         let start = &kept[0];
         assert_eq!(
             start["product_sha256"],
@@ -338,7 +591,7 @@ mod runs {
         let unseen = &suites[1];
         assert_eq!(kept[1]["questions_blake3"], unseen.digest);
         for (i, q) in unseen.question.iter().enumerate() {
-            let (ask, answer) = (&kept[2 + 2 * i], &kept[3 + 2 * i]);
+            let (ask, answer, told) = (&kept[2 + 3 * i], &kept[3 + 3 * i], &kept[4 + 3 * i]);
             assert_eq!(ask["tool"], q.call().tool);
             assert_eq!(ask["args"], q.call().args);
             assert_eq!(answer["text"], replies[i].0);
@@ -354,12 +607,12 @@ mod runs {
                     usize::try_from(budget).unwrap(),
                 ),
             );
-            assert_eq!(answer["verdict"], again.verdict.name(), "{answer}");
-            assert_eq!(answer["found"], again.found);
-            assert_eq!(answer["wanted"], again.wanted);
-            assert_eq!(answer["note"], again.note);
+            assert_eq!(told["verdict"], again.verdict.name(), "{told}");
+            assert_eq!(told["found"], again.found);
+            assert_eq!(told["wanted"], again.wanted);
+            assert_eq!(told["note"], again.note);
         }
-        assert_eq!(kept[7]["verdict"], "none");
+        assert_eq!(kept[10]["verdict"], "none");
     }
 
     #[test]
@@ -388,14 +641,16 @@ mod runs {
             "file",
             "ask s3cretId1",
             "reply s3cretId1",
+            "score s3cretId1",
             "ask s3cretId2",
             "reply s3cretId2",
+            "score s3cretId2",
             "ask s3cretId3",
             "error",
         ];
         assert_eq!(kinds(&kept), order);
-        assert_eq!(kept[5]["text"], "s3cretTwo");
-        let why = kept[7]["error"].as_str().unwrap();
+        assert_eq!(kept[6]["text"], "s3cretTwo");
+        let why = kept[9]["error"].as_str().unwrap();
         assert!(
             why.contains("s3cretCallError") && why.contains(SERVER),
             "{why}"
@@ -466,6 +721,57 @@ mod runs {
         assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
     }
 
+    /// Review 46, R46.5.
+    #[test]
+    fn a_run_whose_record_cannot_be_written_is_not_complete_and_tells_no_verdict() {
+        let stand = Stand::new("late");
+        stand.private(10);
+        // a whole suite, so that a step is judged
+        let mut public = format!(
+            "tree = \"pub\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n",
+            stand.commit
+        );
+        for i in 0..43 {
+            let group = if i < 31 { "recorded" } else { "added" };
+            let step = if i < 22 { 1 } else { 2 };
+            public += &format!(
+                "[[question]]\nid = \"P{i}\"\ngroup = \"{group}\"\ntype = \"Q1\"\nstep = {step}\ntext = \"t\"\nquery = \"f\"\nfact = [ {{ at = [\"a.rs:1\"], symbol = \"f\" }} ]\n"
+            );
+        }
+        stand.write("suite/pub.toml", &public);
+        let calls: Vec<Value> = (0..43)
+            .map(|i| reply(i + 2, "s3cretReply", false))
+            .collect();
+        stand.replies(&calls);
+        let mut args = stand.args(true);
+        args.push("--repo".into());
+        args.push(format!("pub={}", stand.path("repo").display()));
+        let at = |name: &str| stand.path(name).to_string_lossy().into_owned();
+        // a directory stands where the record is to be
+        let (detail, record) = (at("late.jsonl"), at("repo"));
+        let more = ["--step", "1", "--detail", &detail, "--record", &record];
+        let ran = stand.run(&args, &more);
+        assert!(!ran.ok, "{}", ran.stdout);
+        assert!(!ran.stdout.contains("status ="), "{}", ran.stdout);
+        assert!(!ran.stderr.contains("is not met"), "{}", ran.stderr);
+        let kept = stand.records("late.jsonl");
+        assert_eq!(kept.last().unwrap()["record"], "score");
+        // a run that is judged and not met is whole
+        let (detail, record) = (at("whole.jsonl"), at("record.toml"));
+        let more = ["--step", "1", "--detail", &detail, "--record", &record];
+        let ran = stand.run(&args, &more);
+        assert!(!ran.ok);
+        assert!(ran.stderr.contains("step 1 is not met"), "{}", ran.stderr);
+        assert!(
+            ran.stdout.contains("status = \"step 1 not met\""),
+            "{}",
+            ran.stdout
+        );
+        let kept = stand.records("whole.jsonl");
+        assert_eq!(kept.last().unwrap()["record"], "complete");
+        assert_eq!(kept.last().unwrap()["questions"], 10);
+    }
+
     fn junction(link: &Path, target: &Path) {
         // `mklink` reads a `/` as a switch
         let native = |p: &Path| p.components().collect::<PathBuf>();
@@ -525,8 +831,13 @@ mod runs {
             ran.says_nothing_secret();
             assert!(!stand.path("fake/asked").exists(), "{detail}");
             assert_eq!(stand.read("there.jsonl"), "keep me\n", "{detail}");
-            for new in ["wt/new.jsonl", "wt/eval/new.jsonl", "apart/record.toml"] {
+            for new in ["wt/new.jsonl", "wt/eval/new.jsonl"] {
                 assert!(!stand.path(new).exists(), "{detail}: {new}");
+            }
+            // where only the made file can say that it is the record, it is left, empty
+            if let Ok(left) = std::fs::read(&record) {
+                assert!(left.is_empty(), "{detail}");
+                std::fs::remove_file(&record).unwrap();
             }
         }
         // and one apart from all of these is taken

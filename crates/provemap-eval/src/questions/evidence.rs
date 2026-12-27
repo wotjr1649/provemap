@@ -1,34 +1,48 @@
 //! The file of `--detail`: what it takes to score each unseen question again, a JSON record a line, added as the run
-//! goes and never rewritten (eval/questions/README.md).
+//! goes and never rewritten (eval/questions/README.md). And the guard that keeps a panic from quoting one.
 
+use std::cell::Cell;
 use std::fs::{File, OpenOptions};
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
 use std::path::Path;
+use std::sync::Once;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-pub struct Evidence(pub(super) File);
-
-/// Refuses the file `path` has just made where it is in the work tree that holds `suite`, or is the record. Both are
-/// compared as the system names them, which sees through case, `..`, `\\?\` and links.
-fn apart(path: &Path, suite: &Path, record: Option<&Path>) -> Result<()> {
-    let real = path.canonicalize()?;
-    let suite = suite.canonicalize()?;
-    if let Some(tree) = suite.ancestors().find(|d| d.join(".git").exists()) {
-        ensure!(
-            !real.starts_with(tree),
-            "--detail must lie outside the work tree of the question suite"
-        );
-    }
-    let record = record.and_then(|r| r.canonicalize().ok());
-    ensure!(
-        record != Some(real),
-        "--detail and --record name the same file"
-    );
-    Ok(())
+thread_local! {
+    static QUIET: Cell<bool> = const { Cell::new(false) };
 }
+
+/// Until it is dropped, a panic of this thread on a private file says only that it happened: its message can quote the
+/// file or a reply to it. Every other panic is told as usual.
+pub struct Private(bool);
+
+impl Private {
+    pub fn enter(private: bool) -> Private {
+        static HOOK: Once = Once::new();
+        HOOK.call_once(|| {
+            let usual = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                if QUIET.get() {
+                    eprintln!("the runner panicked on an unseen question or its file");
+                } else {
+                    usual(info);
+                }
+            }));
+        });
+        Private(QUIET.replace(QUIET.get() || private))
+    }
+}
+
+impl Drop for Private {
+    fn drop(&mut self) {
+        QUIET.set(self.0);
+    }
+}
+
+pub struct Evidence(pub(super) File);
 
 fn sha256(path: std::io::Result<std::path::PathBuf>) -> String {
     match path.and_then(std::fs::read) {
@@ -41,17 +55,42 @@ fn sha256(path: std::io::Result<std::path::PathBuf>) -> String {
 }
 
 impl Evidence {
-    /// A file that was not there, outside the work tree of the suite.
+    /// A file that was not there, outside the work tree of the suite. Its folder is checked before anything is made.
+    /// Whether it is the record only the system can say once both are there: such a file is left, empty, as nothing is
+    /// deleted by its path. No error names a path, which can hold the name of a private file. Paths are compared as the
+    /// system names them, which sees through case, `..`, `\\?\` and links.
     pub fn create(path: &Path, suite: &Path, record: Option<&Path>) -> Result<Evidence> {
+        let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
+        let folder = folder.unwrap_or(Path::new(".")).canonicalize();
+        let folder = folder.context("the folder of --detail could not be resolved")?;
+        let suite = suite
+            .canonicalize()
+            .context("--suite could not be resolved")?;
+        for dir in suite.ancestors() {
+            if dir.join(".git").try_exists().context("looking for .git")? {
+                ensure!(
+                    !folder.starts_with(dir),
+                    "--detail must lie outside the work tree of the question suite"
+                );
+                break;
+            }
+        }
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(path)
-            .with_context(|| format!("--detail {} must be a new file", path.display()))?;
-        if let Err(e) = apart(path, suite, record) {
-            drop(file);
-            std::fs::remove_file(path)?;
-            return Err(e);
+            .context("--detail must be a new file")?;
+        match record.map(Path::canonicalize) {
+            Some(Ok(record)) => {
+                let made = path
+                    .canonicalize()
+                    .context("--detail could not be resolved")?;
+                ensure!(record != made, "--detail and --record name the same file");
+            }
+            Some(Err(e)) if e.kind() != ErrorKind::NotFound => {
+                return Err(e).context("--record could not be resolved");
+            }
+            _ => {}
         }
         Ok(Evidence(file))
     }

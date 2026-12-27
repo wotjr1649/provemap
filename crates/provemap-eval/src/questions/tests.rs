@@ -9,8 +9,8 @@ use super::score::{Answer, PLAIN_CHARS, VIEW_CHARS, Verdict, read, score};
 use super::suite::Call;
 use super::suite::{Fact, FileUses, Need, Question, Suite, load, parse};
 use super::{
-    Options, Row, budget, evidence::Evidence, floor, head, incomplete, keep, refuse_held_out,
-    results, run, scored, table, unmet,
+    Options, Row, budget, evidence::Evidence, floor, head, incomplete, judge, keep,
+    refuse_held_out, results, run, scored, table, unmet,
 };
 
 fn question() -> Question {
@@ -1229,7 +1229,7 @@ fn a_run_tells_only_the_numbers_of_the_unseen_questions() {
     for q in &suite.question {
         let body = json!({"items":[{"path":"secret.rs","span":{"start_line":3},"name":"f"}]});
         let reply = |_: &Call| Ok((body.to_string(), false));
-        scored(q, Some(&evidence), reply).unwrap();
+        scored(q, Some(&evidence), reply, judge).unwrap();
     }
     let drawer = std::fs::read_to_string(&kept).unwrap();
     assert!(
@@ -1311,14 +1311,14 @@ fn a_call_that_fails_on_an_unseen_question_says_nothing_of_it() {
     let _ = std::fs::remove_file(&why);
     let suite = Path::new(env!("CARGO_MANIFEST_DIR"));
     let evidence = Evidence::create(&why, suite, None).unwrap();
-    let unseen = scored(&q, Some(&evidence), failing).err().unwrap();
+    let unseen = scored(&q, Some(&evidence), failing, judge).err().unwrap();
     let written = std::fs::read_to_string(&why);
     std::fs::remove_file(&why).unwrap();
     assert!(!format!("{unseen:#}").contains("s3cret"), "{unseen:#}");
     assert!(written.unwrap().contains("s3cret"));
     // Any other question keeps its error.
     q.group = "added".into();
-    let shown = scored(&q, None, failing).err().unwrap();
+    let shown = scored(&q, None, failing, judge).err().unwrap();
     assert!(shown.to_string().contains("s3cret"));
 }
 

@@ -348,7 +348,21 @@ pub fn load(dir: &Path, more: &[std::path::PathBuf]) -> Result<Vec<Suite>> {
     for (i, p) in paths.iter().enumerate() {
         let text =
             std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
-        let mut suite = parse(&text).with_context(|| p.display().to_string())?;
+        let parsed = parse(&text);
+        // The questions of the repository are public, and what is wrong with one of their files is shown. A file there
+        // that holds unseen questions, or names them and does not load, is refused without a word of it.
+        if i < own {
+            let private = match &parsed {
+                Ok(suite) => super::unseen(suite),
+                Err(_) => text.contains("unseen"),
+            };
+            ensure!(
+                !private,
+                "a file in the --suite directory has unseen questions, or names them and does not load: they come by \
+                 --questions only"
+            );
+        }
+        let mut suite = parsed.with_context(|| p.display().to_string())?;
         ensure!(
             i < own
                 || suite.group.as_deref() == Some("unseen")

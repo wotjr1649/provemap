@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::corpora::{self, Corpus};
 use crate::serve::{Scratch, Session, checkout};
-use evidence::Evidence;
+use evidence::{Evidence, Private};
 use score::{PLAIN_CHARS, Score, VIEW_CHARS, Verdict};
 pub use suite::Call;
 use suite::{Question, Suite};
@@ -122,13 +122,29 @@ fn hidden(evidence: Option<&Evidence>, what: &str, error: &anyhow::Error) -> any
     }
 }
 
+/// `error` as it may be shown: of a private file only `what`.
+fn shown(
+    private: bool,
+    evidence: Option<&Evidence>,
+    what: &str,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    if private {
+        hidden(evidence, what, &error)
+    } else {
+        error
+    }
+}
+
 /// The score of what `call` answers for `q`. An error of an unseen question is not shown: it can quote the question.
-/// An unseen question is kept before it is asked and its reply after.
+/// An unseen question is kept before it is asked, its reply before it is read and its score after.
 fn scored(
     q: &Question,
     evidence: Option<&Evidence>,
     call: impl FnOnce(&Call) -> Result<(String, bool)>,
+    judge: impl FnOnce(&Question, &str, &str, bool) -> Score,
 ) -> Result<Score> {
+    let _private = Private::enter(q.group == UNSEEN);
     let c = q.call();
     let kept = evidence.filter(|_| q.group == UNSEEN);
     if let Some(e) = kept {
@@ -136,21 +152,24 @@ fn scored(
     }
     match call(&c) {
         Ok((text, is_error)) => {
-            let score = judge(q, &c.tool, &text, is_error);
             if let Some(e) = kept {
                 e.add(&json!({
                     "record": "reply", "id": q.id, "text": text, "is_error": is_error, "budget": budget(q),
-                    "verdict": score.verdict.name(), "found": score.found, "wanted": score.wanted,
-                    "note": score.note,
+                }))?;
+            }
+            let score = judge(q, &c.tool, &text, is_error);
+            if let Some(e) = kept {
+                e.add(&json!({
+                    "record": "score", "id": q.id, "verdict": score.verdict.name(), "found": score.found,
+                    "wanted": score.wanted, "note": score.note,
                 }))?;
             }
             Ok(score)
         }
-        Err(e) if q.group == UNSEEN => {
+        Err(e) => {
             let what = "an unseen question could not be asked";
-            Err(hidden(evidence, what, &e))
+            Err(shown(q.group == UNSEEN, evidence, what, e))
         }
-        Err(e) => Err(e),
     }
 }
 
@@ -173,6 +192,7 @@ fn ask<'a>(
     evidence: Option<&Evidence>,
 ) -> Result<Vec<Row<'a>>> {
     let private = unseen(suite);
+    let _private = Private::enter(private);
     // The directory can be printed (`Scratch`), and the tree of a private file is not to be.
     let name = if private {
         format!("questions-unseen-{nth}")
@@ -180,12 +200,8 @@ fn ask<'a>(
         format!("questions-{}", suite.tree)
     };
     let hide = |log: Option<&Path>, e: anyhow::Error| {
-        if private {
-            let what = "the tree of the unseen questions could not be set up";
-            hidden(evidence, what, &with_log(e, log))
-        } else {
-            e
-        }
+        let what = "the tree of the unseen questions could not be set up";
+        shown(private, evidence, what, with_log(e, log))
     };
     let scratch = Scratch::new(&name).map_err(|e| hide(None, e))?;
     let root = scratch.0.join("tree");
@@ -197,9 +213,12 @@ fn ask<'a>(
     session.ready().map_err(|e| hide(log, e))?;
     let mut rows = Vec::new();
     for q in &suite.question {
-        let score = scored(q, evidence, |c| {
-            session.call(&c.tool, &c.args).map_err(|e| with_log(e, log))
-        })?;
+        let score = scored(
+            q,
+            evidence,
+            |c| session.call(&c.tool, &c.args).map_err(|e| with_log(e, log)),
+            judge,
+        )?;
         rows.push(Row {
             tree: &suite.tree,
             q,
@@ -321,7 +340,13 @@ fn incomplete(suites: &[Suite], repos: &HashMap<String, PathBuf>, step: u8) -> V
         lacks.push(format!("{UNSEEN}: {} of at least 10", of(UNSEEN)));
     }
     for s in suites {
-        let missing = format!("--repo {}=<path>", s.tree);
+        // a tree that only a private file names is private too
+        let public = suites.iter().any(|p| !unseen(p) && p.tree == s.tree);
+        let missing = if public {
+            format!("--repo {}=<path>", s.tree)
+        } else {
+            "--repo <tree>=<path> of a file given with --questions".to_owned()
+        };
         if !repos.contains_key(&s.tree) && !lacks.contains(&missing) {
             lacks.push(missing);
         }
@@ -498,7 +523,11 @@ pub fn run(o: &Options) -> Result<()> {
     if let Some(e) = evidence {
         e.start(&bin, provenance(&bin))?;
     }
-    let suites = suite::load(&o.suite, &o.questions).map_err(|e| {
+    let loaded = {
+        let _private = Private::enter(!o.questions.is_empty());
+        suite::load(&o.suite, &o.questions)
+    };
+    let suites = loaded.map_err(|e| {
         let what = "a file given with --questions does not load";
         hidden(evidence, what, &e)
     })?;
@@ -508,20 +537,16 @@ pub fn run(o: &Options) -> Result<()> {
         }
     }
     let list = corpora::load(&o.corpora)?;
-    let repos = repositories(&o.repos)?;
-    // Before the checks that name a tree, those of a private file, which may not.
-    for s in suites.iter().filter(|s| unseen(s)) {
+    for s in &suites {
         refuse_held_out(std::slice::from_ref(s), &list).map_err(|e| {
             let what = "the tree of a file given with --questions is refused";
-            hidden(evidence, what, &e)
+            shown(unseen(s), evidence, what, e)
         })?;
-        if !repos.contains_key(&s.tree) {
-            let what = "a tree of a file given with --questions has no --repo";
-            let why = anyhow!("--repo {}=<path> is needed", s.tree);
-            return Err(hidden(evidence, what, &why));
-        }
     }
-    refuse_held_out(&suites, &list)?;
+    let repos = repositories(&o.repos).map_err(|e| {
+        let what = "a --repo does not read";
+        shown(!o.questions.is_empty(), evidence, what, e)
+    })?;
     if let Some(step) = o.step {
         let lacks = incomplete(&suites, &repos, step);
         ensure!(
@@ -543,9 +568,11 @@ pub fn run(o: &Options) -> Result<()> {
     let floor = o.not_worse_than.as_deref().map(floor::load).transpose()?;
     let mut rows = Vec::new();
     for (nth, suite) in suites.iter().enumerate() {
-        let repo = repos
-            .get(&suite.tree)
-            .with_context(|| format!("--repo {}=<path> is needed", suite.tree))?;
+        let repo = repos.get(&suite.tree).ok_or_else(|| {
+            let what = "a tree of a file given with --questions has no --repo";
+            let why = anyhow!("--repo {}=<path> is needed", suite.tree);
+            shown(unseen(suite), evidence, what, why)
+        })?;
         if unseen(suite) {
             eprintln!("asking the unseen questions");
         } else {
@@ -553,26 +580,29 @@ pub fn run(o: &Options) -> Result<()> {
         }
         rows.extend(ask(suite, nth, repo, &bin, evidence)?);
     }
+    print!("{}", table(&rows, &suites));
+    let judged = o.step.map(|step| (step, unmet(&rows, step)));
+    let mut record = None;
+    let mut bound = None;
+    if judged.is_some() || o.record.is_some() {
+        let verdict = judged.as_ref().map(|(step, why)| (*step, why.is_empty()));
+        let head = head(&suites, &provenance(&bin)?, verdict);
+        record = o
+            .record
+            .as_deref()
+            .map(|path| (path, format!("{head}{}", results(&rows))));
+        bound = verdict.map(|_| head);
+    }
+    keep(floor, &rows, record)?;
+    // The mark is written last: after all that can fail, and before the verdict of a step is told.
     if let Some(e) = evidence {
         let asked = rows.iter().filter(|r| r.q.group == UNSEEN).count();
         e.add(&json!({"record": "complete", "questions": asked}))?;
     }
-    print!("{}", table(&rows, &suites));
-    let judged = o.step.map(|step| (step, unmet(&rows, step)));
-    let mut record = None;
-    if judged.is_some() || o.record.is_some() {
-        let verdict = judged.as_ref().map(|(step, why)| (*step, why.is_empty()));
-        let head = head(&suites, &provenance(&bin)?, verdict);
-        // A verdict on a step is printed with what it is bound to.
-        if verdict.is_some() {
-            print!("{head}");
-        }
-        record = o
-            .record
-            .as_deref()
-            .map(|path| (path, head + &results(&rows)));
+    // A verdict on a step is printed with what it is bound to.
+    if let Some(head) = bound {
+        print!("{head}");
     }
-    keep(floor, &rows, record)?;
     let Some((step, why)) = judged else {
         if o.not_worse_than.is_none() {
             println!("BASELINE (not a pass)");
