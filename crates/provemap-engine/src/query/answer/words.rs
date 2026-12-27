@@ -173,6 +173,31 @@ fn cut_line(dropped: &[&str]) -> String {
     )
 }
 
+/// The rows of `documents` that `room` characters hold, under their head, and the lines of those they do not.
+fn fitting(documents: &[(String, usize)], room: usize) -> (String, usize) {
+    const HEAD: &str = "documents:\n";
+    let mut rows = String::new();
+    let mut left = room.saturating_sub(HEAD.len());
+    let mut omitted = 0;
+    for (row, lines) in documents {
+        let takes = row.chars().count() + 1;
+        if takes <= left {
+            left -= takes;
+            let _ = writeln!(rows, "{row}");
+        } else {
+            omitted += lines;
+        }
+    }
+    if !rows.is_empty() {
+        rows.insert_str(0, HEAD);
+    }
+    (rows, omitted)
+}
+
+fn omitted_line(lines: usize) -> String {
+    format!("omitted 0 uses, {}", render::plural(lines, "other line"))
+}
+
 /// The definitions the words of `query` find, best first, with the first bodies and who uses those; nothing when no
 /// name holds one of the words.
 pub(super) fn answer(
@@ -287,13 +312,14 @@ pub(super) fn answer(
     }
     let none = asked_users && users.is_empty();
     // one word is also looked for itself: a document can hold it where no name shows it
+    let before = warnings.clone();
     let mut found = Places {
         warnings,
         ..Places::default()
     };
     let documents = if is_word(query) && !is_name(query) {
         let word = query.strip_suffix("()").unwrap_or(query);
-        mentions(files, word, &mut found)?
+        mentions(files, word, true, &mut found)?
     } else {
         vec![]
     };
@@ -318,15 +344,18 @@ pub(super) fn answer(
         render::plural(matched.len(), "definition"),
         typed.join(" ")
     );
-    let mut warned = if none {
-        format!("{NO_USER}\n")
-    } else {
-        String::new()
+    let warned_of = |warnings: &Warnings| {
+        let mut warned = if none {
+            format!("{NO_USER}\n")
+        } else {
+            String::new()
+        };
+        warned += &views::not_answered(unread.clone());
+        for line in render::warning_lines(warnings, |_| false, true) {
+            let _ = writeln!(warned, "{line}");
+        }
+        warned
     };
-    warned += &views::not_answered(unread);
-    for line in render::warning_lines(&warnings, |_| false, true) {
-        let _ = writeln!(warned, "{line}");
-    }
     // what the lines of the definitions and the warnings leave of the budget: first the users, then the bodies
     let length = |s: &str| s.chars().count() + 1;
     // behind the files, a statement that there is none takes a line more
@@ -345,7 +374,8 @@ pub(super) fn answer(
     };
     let mut left = budget.saturating_sub(
         length(&text)
-            + length(&warned)
+            // without what reading the documents found: the answer by words loses nothing to them
+            + length(&warned_of(&before))
             // the line that says what did not fit
             + length(&cut_line(&["source lines", "further links", USERS_CUT]))
             + if none {
@@ -354,14 +384,6 @@ pub(super) fn answer(
                 0
             }
             + heads
-            // the head of the documents, and what says that some did not fit
-            + if documents.is_empty() {
-                0
-            } else {
-                length("documents:")
-                    + length(", further documents")
-                    + length("omitted 0 uses, 999999 other lines")
-            }
             + listed.iter().map(|l| length(&l.0)).sum::<usize>(),
     );
     let mut taken = |lines: &[String]| {
@@ -390,10 +412,6 @@ pub(super) fn answer(
             unshown = true;
         }
     }
-    // what is left after the answer by words
-    let documented = (documents.iter())
-        .take_while(|row| taken(std::slice::from_ref(&row.0)))
-        .count();
     if linked > 0 {
         let _ = writeln!(text, "links among them:");
         for row in &links[..linked] {
@@ -419,26 +437,33 @@ pub(super) fn answer(
     for line in users.into_iter().flatten() {
         let _ = writeln!(text, "{line}");
     }
-    if documented > 0 {
-        let _ = writeln!(text, "documents:");
-        for (row, _) in &documents[..documented] {
-            let _ = writeln!(text, "{row}");
-        }
-    }
-    if documented < documents.len() {
+    // the documents take what the answer by words leaves
+    let warned = warned_of(&warnings);
+    let cut = |dropped: &[&str]| match dropped {
+        [] => 0,
+        _ => length(&cut_line(dropped)),
+    };
+    let qualifiers: usize = (text.lines().chain(warned.lines()))
+        .map(|l| render::qualifier_room(behind, l))
+        .sum();
+    let used = text.chars().count() + warned.chars().count() + cut(&dropped) + qualifiers;
+    let room = budget.saturating_sub(used);
+    let (mut section, mut omitted) = fitting(&documents, room);
+    if omitted > 0 {
+        // the lines that say so have their room first; where they have none, the end of the answer makes it
+        let without = cut(&dropped);
         dropped.push("further documents");
+        let total = documents.iter().map(|d| d.1).sum();
+        let note = cut(&dropped) - without + length(&omitted_line(total));
+        (section, omitted) = fitting(&documents, room.saturating_sub(note));
     }
+    text += &section;
     text += &warned;
     if !dropped.is_empty() {
         let _ = writeln!(text, "{}", cut_line(&dropped));
     }
-    if documented < documents.len() {
-        let lines: usize = documents[documented..].iter().map(|row| row.1).sum();
-        let _ = writeln!(
-            text,
-            "omitted 0 uses, {}",
-            render::plural(lines, "other line")
-        );
+    if omitted > 0 {
+        let _ = writeln!(text, "{}", omitted_line(omitted));
     }
     if text.chars().count() > budget {
         text = render::truncate(&text, budget);

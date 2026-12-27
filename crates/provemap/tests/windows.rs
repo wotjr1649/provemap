@@ -2298,6 +2298,132 @@ fn explore_by_one_word_lists_the_documents_that_hold_it() {
     assert!(!cut.contains("everything below"), "{cut}");
 }
 
+/// A name that only starts with a folder's name does not take its answer; the word itself in the text does.
+#[test]
+fn explore_keeps_a_folder_where_only_a_longer_name_starts_with_it() {
+    let f = Fixture::new();
+    f.files(&[("port/helpers.ts", "export function portable() {}\n")]);
+    f.run("index");
+    for view in ["", "users", "impact"] {
+        let (code, answer) = f.explore("port", view);
+        assert_eq!(code, 4, "{view}: {answer}");
+        assert!(answer.contains("\nport/ is a folder; "), "{view}: {answer}");
+    }
+    f.files(&[("docs/guide.md", "Open the port first.\n")]);
+    f.run("index");
+    for view in ["", "users", "impact"] {
+        let (code, answer) = f.explore("port", view);
+        assert_eq!(code, 0, "{view}: {answer}");
+        for expected in [
+            "\nno definition of port; definitions that start with it:\nportable  ",
+            "\ndocs/guide.md\n",
+        ] {
+            assert!(answer.contains(expected), "{view}: {expected:?}\n{answer}");
+        }
+    }
+}
+
+/// The documents of an answer by words take what it leaves: it loses nothing to them.
+#[test]
+fn explore_by_one_word_takes_nothing_from_the_answer_by_words_for_its_documents() {
+    let f = Fixture::new();
+    let line = format!("  // {}\n", "x".repeat(190));
+    let code = format!("export function widget_size() {{\n{}}}\n", line.repeat(32));
+    let headings: String = (0..29)
+        // long enough that the answer by words, its bodies included, is just short of the budget
+        .map(|i| format!("# Widget {i} {}\n", "x".repeat(228)))
+        .collect();
+    f.files(&[("src/a.ts", &code), ("docs/many.md", &headings)]);
+    f.run("index");
+    let (_, before) = f.explore("widget", "");
+    assert!(before.contains("\n    20    // "), "{before}");
+    assert!(!before.contains("\ndocuments:\n"), "{before}");
+    f.files(&[("docs/guide.md", "Use widget here.\n")]);
+    f.run("index");
+    let (_, after) = f.explore("widget", "");
+    let below = |answer: &str| answer.split_once('\n').unwrap().1.to_owned();
+    let section = "documents:\n  document  docs/guide.md:1\n";
+    assert!(after.contains(section), "{after}");
+    assert_eq!(
+        below(&after).replace(section, ""),
+        below(&before),
+        "{after}"
+    );
+}
+
+/// A document row too long for what is left is counted, and those after it that fit are listed.
+#[test]
+fn explore_by_one_word_lists_the_documents_that_fit_past_one_that_does_not() {
+    let f = Fixture::new();
+    let line = format!("  // {}\n", "x".repeat(130));
+    let code = ["widget_size", "widget_color"]
+        .map(|name| format!("export function {name}() {{\n{}}}\n", line.repeat(20)))
+        .concat();
+    f.files(&[
+        ("src/a.ts", &code),
+        ("docs/aaaaaaaa.md", &"widget\n".repeat(3500)),
+        ("docs/guide.md", "Intro.\nThe widget.\n"),
+        ("docs/new.md", "widget\n"),
+    ]);
+    f.run("index");
+    let (_, answer) = f.explore("widget", "");
+    for expected in [
+        "\ndocuments:\n  document  docs/guide.md:2\n  document  docs/new.md:1\n",
+        "\ncut: dropped further documents; ",
+        "\nomitted 0 uses, 3500 other lines\n",
+    ] {
+        assert!(answer.contains(expected), "{expected:?}\n{answer}");
+    }
+    assert!(answer.chars().count() <= 12_000, "{answer}");
+}
+
+/// However full the answer by words is, a document is listed or counted.
+#[test]
+fn explore_by_one_word_drops_no_document_without_saying_so() {
+    let f = Fixture::new();
+    f.files(&[("docs/guide.md", "widget\n")]);
+    let (mut listed, mut counted) = (0, 0);
+    for long in 330..=375 {
+        let headings: String = (0..30)
+            .map(|i| format!("# Widget {i} {}\n", "x".repeat(long)))
+            .collect();
+        f.files(&[("docs/h.md", &headings)]);
+        f.run("index");
+        let (_, answer) = f.explore("widget", "");
+        assert!(answer.chars().count() <= 12_000, "{long}: {answer}");
+        if answer.contains("\n  document  docs/guide.md:1\n") {
+            listed += 1;
+        } else {
+            assert!(
+                answer.contains("\nomitted 0 uses, 1 other line\n"),
+                "{long}: {answer}"
+            );
+            counted += 1;
+        }
+    }
+    assert!(listed > 0 && counted > 0, "{listed} {counted}");
+}
+
+/// An answer by words reads the documents for its word, and warns of those, not of code it does not search.
+#[test]
+fn explore_by_one_word_warns_of_the_documents_it_could_not_read_only() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/a.ts", "export function widget_size() {}\n"),
+        ("src/bad.ts", ""),
+        ("docs/bad.md", ""),
+    ]);
+    fs::write(f.0.join("한글/src/bad.ts"), b"// \xc3\x28 widget\n").unwrap();
+    fs::write(f.0.join("한글/docs/bad.md"), b"\xc3\x28 widget\n").unwrap();
+    f.run("index");
+    let (_, answer) = f.explore("widget", "");
+    assert!(
+        answer.contains("\nnot read (unsupported_encoding): docs/bad.md\n"),
+        "{answer}"
+    );
+    assert!(!answer.contains("src/bad.ts"), "{answer}");
+}
+
 /// The links of documents are the uses of a heading and of a file, which no name search finds where the link names
 /// neither: `(#start)` in the same file.
 #[test]

@@ -1431,7 +1431,8 @@ SEP      = two or more spaces
   file were not read. A name no definition has (one token that is no path and holds a letter, a digit, `_`, `-` or `.`)
   is answered from the lines that contain it, after the definitions that start with it, and `users` and `impact` answer it
   the same way. Without a view, a token with no capital letter, digit, `_`, `-` or `.` is first matched by words, as
-  below, and gets this answer where no name, heading or file name holds its words.
+  below, and gets this answer where no name, heading or file name holds its words. Such a word that a folder bears gets
+  it only where a line holds the word itself; a name that merely starts with it leaves the answer that it is a folder.
   `nothing matches` is said only where neither the graph, the text nor the disk has what is asked. A data file that
   could not be read (past the size cap, unreadable, a link, a cloud placeholder, or in an encoding that cannot be read)
   is named where an answer would say that
@@ -1439,7 +1440,10 @@ SEP      = two or more spaces
   use. Any other query is matched word by word against the names of definitions, headings and, at half weight, file
   names; a heading is listed with the kind `heading`, and what only a file name finds comes after what a name finds.
   An answer by words to one token also lists, under `documents:`, the lines of documents that hold the token itself,
-  after the rest and in what the rest leaves of the budget.
+  after the users and in what the rest leaves of the budget: the answer by words loses nothing to them. A row that does
+  not fit is counted and later ones that fit are listed. Where not even the lines that say so fit, the end of the answer
+  makes room for them (`everything below`). Only documents are read for these rows, so they give a `not read` line for
+  a document and none for code.
   Such an answer may take 12,000 characters, one with a view 4,000.
 - **State:** `building` until the first full pass and discovery are done, and while a pass runs: `.git/HEAD` is then
   in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,
