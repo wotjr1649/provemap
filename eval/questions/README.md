@@ -183,8 +183,9 @@ The facts of unseen questions are made and checked as follows:
    question's step proves it and that its target in the source is right, and looks from another starting point for what
    both authors missed (for `impact` from the tests in scope, for `path` from the other end).
 6. The files are sealed by digest. The scored run needs an approval of its own from the owner, and the digests are
-   compared again when it starts. An error found before the run in a fixed input or a sealed fact stops it and goes to
-   the owner; one in a fact found after the run is reported and does not change the verdict.
+   compared again when it starts. Only the drawer puts the sealed questions to provemap, and only in that one scored run.
+   An error found before the run in a fixed input or a sealed fact stops it and goes to the owner; one in a fact found
+   after the run is reported and does not change the verdict.
 
 A run prints and records of the group `unseen` only the digest of each file and the number of answers per verdict.
 `--detail <file>` keeps for the one who drew them, in a new file (refused when it exists, lies in the git work tree of
