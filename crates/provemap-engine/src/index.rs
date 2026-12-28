@@ -158,6 +158,25 @@ pub struct Extracted {
     pub test_spans: Vec<Span>,
 }
 
+/// A private module, so that no other crate can name [Pass]: it has no public constructor and no `Default` either.
+mod pass {
+    /// What resolvers keep from one site to the next. The indexer makes one for the resolve loop of an update and drops
+    /// it when that loop ends: the loop writes nothing a resolver reads, and no later state of the graph meets what was
+    /// kept.
+    pub struct Pass {
+        pub(crate) rust_files: crate::rust::resolve::FileContexts,
+    }
+
+    impl Pass {
+        pub(crate) fn new() -> Pass {
+            Pass {
+                rust_files: Default::default(),
+            }
+        }
+    }
+}
+pub(crate) use pass::Pass;
+
 /// A language's extractor and resolver. [Extractor::extract] runs on worker threads (architecture §10).
 pub trait Extractor: Sync {
     /// The partition this extractor owns: the language id its `files`, `symbols` and `sites` rows carry (architecture §5).
@@ -221,6 +240,19 @@ pub trait Extractor: Sync {
             None => self.resolve(conn, site),
         }
         .map(Some)
+    }
+    /// [Extractor::resolve_site] as the indexer asks it, with what it keeps for its resolve loop. Only this crate can
+    /// name or make a [Pass], so only its own extractors use one; by default it is left aside and
+    /// [Extractor::resolve_site], with any override of it, answers.
+    #[doc(hidden)]
+    fn resolve_site_in_pass(
+        &self,
+        conn: &Connection,
+        site: &SiteRow,
+        foreign: Option<&Foreign>,
+        _pass: &mut Pass,
+    ) -> store::Result<Option<Edge>> {
+        self.resolve_site(conn, site, foreign)
     }
     /// Rewrites what in one file's symbol rows moves with the text although it names the same thing (a byte offset), so
     /// that rule 2 compares meaning, not positions. `symbols` holds every row of the file with its name start.
@@ -375,6 +407,18 @@ impl Dispatch {
             .find(|m| m.language(path).is_some())
             .map(|m| &**m)
     }
+
+    /// The member that owns a site's file, with the paths the others own.
+    fn partition_of(&self, path: &str) -> store::Result<(&(dyn Extractor + Send), &Foreign)> {
+        self.members
+            .iter()
+            .zip(&self.foreign)
+            .find(|(m, _)| m.language(path).is_some())
+            .map(|(m, foreign)| (&**m, foreign))
+            .ok_or_else(|| {
+                StoreError::Invalid(format!("no partition owns the file of the site in {path}"))
+            })
+    }
 }
 
 /// The changes and files of one partition: the symbol changes of files it owns or shares ([Extractor::shares], when `shares` is on),
@@ -448,18 +492,18 @@ impl Extractor for Dispatch {
         site: &SiteRow,
         _: Option<&Foreign>,
     ) -> store::Result<Option<Edge>> {
-        match self
-            .members
-            .iter()
-            .zip(&self.foreign)
-            .find(|(m, _)| m.language(&site.key.path).is_some())
-        {
-            Some((m, foreign)) => m.resolve_site(conn, site, Some(foreign)),
-            None => Err(StoreError::Invalid(format!(
-                "no partition owns the file of the site in {}",
-                site.key.path
-            ))),
-        }
+        let (m, foreign) = self.partition_of(&site.key.path)?;
+        m.resolve_site(conn, site, Some(foreign))
+    }
+    fn resolve_site_in_pass(
+        &self,
+        conn: &Connection,
+        site: &SiteRow,
+        _: Option<&Foreign>,
+        pass: &mut Pass,
+    ) -> store::Result<Option<Edge>> {
+        let (m, foreign) = self.partition_of(&site.key.path)?;
+        m.resolve_site_in_pass(conn, site, Some(foreign), pass)
     }
     fn comparable(&self, symbols: &mut [(u32, SymbolKey, SymbolRow)]) {
         if let Some(m) = symbols.first().and_then(|s| self.owner_member(&s.1.path)) {
@@ -2082,6 +2126,7 @@ impl<E: Extractor> Indexer<E> {
         }
         let proof_pending = !new.failed_inputs.is_empty() || new.rehash_owed.is_some();
         let mut edges = Vec::with_capacity(sites.len());
+        let mut pass = Pass::new();
         for site in sites.values() {
             let partition = owner(&site.key.path).unwrap_or("").to_string();
             *report.resolved_by_partition.entry(partition).or_default() += 1;
@@ -2103,7 +2148,10 @@ impl<E: Extractor> Indexer<E> {
                     targets: vec![],
                 }
             } else {
-                match self.extractor.resolve_site(tx.conn(), site, None)? {
+                match self
+                    .extractor
+                    .resolve_site_in_pass(tx.conn(), site, None, &mut pass)?
+                {
                     Some(edge) => edge,
                     None => {
                         tx.silence(&site.key)?;
@@ -2113,6 +2161,7 @@ impl<E: Extractor> Indexer<E> {
             };
             edges.push(edge);
         }
+        drop(pass);
         for edge in &edges {
             // S5-4: a tier-0 or tier-1 language never stores `resolved`; the update fails and rolls back, nothing is downgraded
             if edge.status == Status::Resolved

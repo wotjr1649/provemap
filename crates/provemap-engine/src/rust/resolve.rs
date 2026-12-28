@@ -10,7 +10,13 @@ use crate::model::{Edge, EdgeKind, Reason, Status, SymbolKey};
 use crate::store;
 use rusqlite::Connection;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+
+#[cfg(test)]
+thread_local! {
+    /// The file contexts computed on this thread: one resolution pass computes the context of a file once.
+    static CONTEXTS_COMPUTED: Cell<usize> = const { Cell::new(0) };
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Sym {
@@ -289,9 +295,13 @@ const EXPRESSION_MACROS: &[&str] = &[
 ];
 const EXTERN_CRATES: &[&str] = &["std", "core", "alloc", "proc_macro", "test"];
 
+/// The context of each file asked about, by path. It holds only while the facts it was read from do
+/// ([crate::index::Pass]).
+pub(crate) type FileContexts = HashMap<String, FileCtx>;
+
 /// Where a file sits in the module forest.
 #[derive(Clone, Debug, Default)]
-struct FileCtx {
+pub(crate) struct FileCtx {
     /// The crate root file, none for a file no crate reaches.
     root: Option<String>,
     /// A `mod` declaration on the way from the root is under a cfg condition provemap does not evaluate.
@@ -302,7 +312,7 @@ struct FileCtx {
 
 struct R<'c> {
     conn: &'c Connection,
-    files: RefCell<std::collections::HashMap<String, FileCtx>>,
+    files: RefCell<&'c mut FileContexts>,
     work: Cell<u32>,
     /// Nested path and module lookups in progress (`MAX_NESTING`).
     nesting: Cell<u32>,
@@ -326,7 +336,17 @@ pub(crate) const MODULE_VISIBILITY_STEPS: usize = 64;
 /// The most steps the textual scope of a macro is followed.
 pub(crate) const MACRO_SCOPE_STEPS: usize = 64;
 
+/// One site on its own: it keeps nothing for the next.
 pub(crate) fn resolve(conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+    resolve_in_pass(conn, site, &mut FileContexts::default())
+}
+
+/// One site of a resolution pass, whose sites share `files`.
+pub(crate) fn resolve_in_pass(
+    conn: &Connection,
+    site: &SiteRow,
+    files: &mut FileContexts,
+) -> store::Result<Edge> {
     let (edge, r) = site
         .key
         .kind
@@ -336,7 +356,7 @@ pub(crate) fn resolve(conn: &Connection, site: &SiteRow) -> store::Result<Edge> 
     let q = Qual::decode(site.qualifier.as_deref());
     let rs = R {
         conn,
-        files: RefCell::default(),
+        files: RefCell::new(files),
         work: Cell::new(0),
         nesting: Cell::new(0),
         unsure: Cell::new(false),
@@ -655,6 +675,8 @@ impl R<'_> {
         if let Some(c) = self.files.borrow().get(file) {
             return Ok(c.clone());
         }
+        #[cfg(test)]
+        CONTEXTS_COMPUTED.set(CONTEXTS_COMPUTED.get() + 1);
         let mut ctx = FileCtx::default();
         let mut f = file.to_string();
         for _ in 0..crate::settings::get().graph.rust.crate_context_steps {
@@ -1761,4 +1783,54 @@ fn agree(mut a: Res, b: Res) -> Res {
 
 fn split(path: &str) -> Vec<String> {
     path.split("::").map(str::to_string).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CONTEXTS_COMPUTED;
+    use crate::confine::Root;
+    use crate::index::{Dispatch, Extractor, Indexer};
+    use crate::rust::Rust;
+    use crate::store::Writer;
+    use std::path::Path;
+
+    fn computed_once_a_pass<E: Extractor>(name: &str, extractor: E) {
+        let base = std::env::temp_dir().join(format!(
+            "provemap-rust-context-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, data) = (base.join("root"), base.join("data"));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let put = |rel: &str, text: &str| std::fs::write(root.join(Path::new(rel)), text).unwrap();
+        put("src/lib.rs", "mod a;\npub fn f() {}\n");
+        put("src/a.rs", "use crate::f;\npub fn g() { f(); f(); f(); }\n");
+        let writer = Writer::open(&data).unwrap().expect("lease");
+        let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, extractor);
+
+        CONTEXTS_COMPUTED.set(0);
+        let sites = ix.sweep().unwrap().resolved;
+        assert!(sites > 2, "{sites} sites");
+        // `lib.rs` and `a.rs`, however many sites ask for them
+        assert_eq!(CONTEXTS_COMPUTED.get(), 2);
+
+        // nothing is kept for the next pass: it asks for both again
+        put(
+            "src/a.rs",
+            "use crate::f;\npub fn g() { f(); f(); f(); f(); }\n",
+        );
+        CONTEXTS_COMPUTED.set(0);
+        ix.sweep().unwrap();
+        assert_eq!(CONTEXTS_COMPUTED.get(), 2);
+
+        drop(ix);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The context of a file (its crate root, edition and `cfg`) is computed once in a resolution pass, not once a site.
+    #[test]
+    fn the_context_of_a_file_is_computed_once_in_a_pass() {
+        computed_once_a_pass("alone", Rust);
+        computed_once_a_pass("dispatch", Dispatch::new(vec![Box::new(Rust)]));
+    }
 }

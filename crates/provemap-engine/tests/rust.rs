@@ -3011,3 +3011,225 @@ fn a_dependency_inherited_by_a_dotted_key_is_external() {
         .value;
     assert_eq!(reason.as_deref(), Some("external"));
 }
+
+/// A pass keeps the context of a file (crate root, edition, `cfg`), and the next pass of the same indexer must read it
+/// again. Each step writes its files and updates; then the graph equals a full build, and the call at `probe` in
+/// `path` has the targets given (path and name start).
+fn contexts_follow(
+    name: &str,
+    files: &[(&str, &str)],
+    (path, probe): (&str, &str),
+    first: &[(&str, u32)],
+    steps: &[(Writes, &[(&str, u32)])],
+) {
+    let base = tmp(name);
+    let (root, data) = (base.join("root"), base.join("data"));
+    for (p, text) in files {
+        put(&root, p, text);
+    }
+    let text = files.iter().find(|(p, _)| *p == path).unwrap().1;
+    let site = text.find(probe).unwrap();
+    let targets = || -> Vec<(String, u32)> {
+        edges_at(&data, path, site)
+            .into_iter()
+            .map(|(_, p, start, _)| (p, start))
+            .collect()
+    };
+    let owned = |t: &[(&str, u32)]| -> Vec<(String, u32)> {
+        t.iter().map(|(p, s)| (p.to_string(), *s)).collect()
+    };
+    let mut ix = rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    assert_eq!(targets(), owned(first));
+    for (n, (writes, expected)) in steps.iter().enumerate() {
+        for (p, text) in *writes {
+            put(&root, p, text);
+        }
+        let paths: Vec<String> = writes.iter().map(|(p, _)| p.to_string()).collect();
+        ix.update(&paths).unwrap();
+        let full = rust_full_dump(&root, &base.join(format!("full{n}")));
+        assert_eq!(dump(&data), full, "step {n}");
+        assert_eq!(targets(), owned(expected), "step {n}");
+    }
+}
+
+/// The files of one step, with their new text.
+type Writes<'a> = &'a [(&'a str, &'a str)];
+
+const CONTEXT_MANIFEST: &str = "[package]\nname = \"ctx\"\nedition = \"2021\"\n";
+
+#[test]
+fn a_file_moved_to_another_crate_root_is_read_from_that_root() {
+    contexts_follow(
+        "ctx_root",
+        &[
+            ("Cargo.toml", CONTEXT_MANIFEST),
+            ("src/lib.rs", "pub fn f() {}\nmod util;\n"),
+            ("src/main.rs", "fn f() {}\nfn main() {}\n"),
+            ("src/util.rs", "pub fn g() {\n    crate::f();\n}\n"),
+        ],
+        ("src/util.rs", "f();"),
+        &[("src/lib.rs", 7)],
+        &[(
+            &[
+                ("src/lib.rs", "pub fn f() {}\n"),
+                ("src/main.rs", "fn f() {}\nmod util;\nfn main() {}\n"),
+            ],
+            &[("src/main.rs", 3)],
+        )],
+    );
+}
+
+#[test]
+fn a_changed_edition_changes_how_a_use_path_reads() {
+    let old = CONTEXT_MANIFEST.replace("2021", "2015");
+    contexts_follow(
+        "ctx_edition",
+        &[
+            ("Cargo.toml", CONTEXT_MANIFEST),
+            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
+            ("src/a.rs", "pub fn f() {}\n"),
+            ("src/b.rs", "use a::f;\npub fn g() {\n    f();\n}\n"),
+        ],
+        ("src/b.rs", "f();"),
+        &[],
+        &[
+            (&[("Cargo.toml", &old)], &[("src/a.rs", 7)]),
+            (&[("Cargo.toml", CONTEXT_MANIFEST)], &[]),
+        ],
+    );
+}
+
+const PLAIN_MOD: &str = "mod a;\n";
+const CFG_MOD: &str = "#[cfg(feature = \"x\")]\nmod a;\n";
+const CALLS: &str = "pub fn f() {}\npub fn g() {\n    f();\n}\n";
+
+#[test]
+fn a_cfg_added_on_a_mod_line_reaches_the_file() {
+    contexts_follow(
+        "ctx_cfg_added",
+        &[
+            ("Cargo.toml", CONTEXT_MANIFEST),
+            ("src/lib.rs", PLAIN_MOD),
+            ("src/a.rs", CALLS),
+        ],
+        ("src/a.rs", "f();\n"),
+        &[("src/a.rs", 7)],
+        &[(&[("src/lib.rs", CFG_MOD)], &[])],
+    );
+}
+
+#[test]
+fn a_cfg_removed_from_a_mod_line_reaches_the_file() {
+    contexts_follow(
+        "ctx_cfg_removed",
+        &[
+            ("Cargo.toml", CONTEXT_MANIFEST),
+            ("src/lib.rs", CFG_MOD),
+            ("src/a.rs", CALLS),
+        ],
+        ("src/a.rs", "f();\n"),
+        &[],
+        &[(&[("src/lib.rs", PLAIN_MOD)], &[("src/a.rs", 7)])],
+    );
+}
+
+/// A wrapper of the Rust extractor that overrides one public way of asking for an edge is asked by the indexer for every
+/// site, alone and as a member of a `Dispatch`: what the indexer keeps for a resolve pass does not go round it.
+mod wrappers {
+    use super::common::{indexer_with, put, tmp};
+    use provemap_engine::index::{
+        Dispatch, Extracted, Extraction, ExtractionError, Extractor, Foreign, SiteRow,
+    };
+    use provemap_engine::model::Edge;
+    use provemap_engine::rust::Rust;
+    use provemap_engine::store;
+    use rusqlite::Connection;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    macro_rules! as_rust {
+        () => {
+            fn name(&self) -> &'static str {
+                Rust.name()
+            }
+            fn language(&self, path: &str) -> Option<&'static str> {
+                Rust.language(path)
+            }
+            fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
+                Rust.extract(language, path, text)
+            }
+            fn extract_all(
+                &self,
+                language: &str,
+                path: &str,
+                text: &str,
+            ) -> Result<Extracted, ExtractionError> {
+                Rust.extract_all(language, path, text)
+            }
+        };
+    }
+
+    struct AskedBySite(Arc<AtomicUsize>);
+
+    impl Extractor for AskedBySite {
+        as_rust!();
+        fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+            Rust.resolve(conn, site)
+        }
+        fn resolve_site(
+            &self,
+            conn: &Connection,
+            site: &SiteRow,
+            foreign: Option<&Foreign>,
+        ) -> store::Result<Option<Edge>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Rust.resolve_site(conn, site, foreign)
+        }
+    }
+
+    struct AskedByResolve(Arc<AtomicUsize>);
+
+    impl Extractor for AskedByResolve {
+        as_rust!();
+        fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Rust.resolve(conn, site)
+        }
+    }
+
+    fn asked_for_every_site<E: Extractor>(name: &str, extractor: E, asked: &AtomicUsize) {
+        let base = tmp(name);
+        let (root, data) = (base.join("root"), base.join("data"));
+        put(&root, "src/lib.rs", "mod a;\npub fn f() {}\n");
+        put(
+            &root,
+            "src/a.rs",
+            "use crate::f;\npub fn g() { f(); f(); }\n",
+        );
+        let sites = indexer_with(&root, &data, extractor)
+            .sweep()
+            .unwrap()
+            .resolved;
+        assert!(sites > 0);
+        assert_eq!(asked.load(Ordering::Relaxed), sites, "{name}");
+    }
+
+    #[test]
+    fn a_wrapper_that_overrides_resolve_site_is_asked_for_every_site() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        asked_for_every_site("wrap_site", AskedBySite(asked.clone()), &asked);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let member = Dispatch::new(vec![Box::new(AskedBySite(asked.clone()))]);
+        asked_for_every_site("wrap_site_member", member, &asked);
+    }
+
+    #[test]
+    fn a_wrapper_that_overrides_resolve_is_asked_for_every_site() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        asked_for_every_site("wrap_resolve", AskedByResolve(asked.clone()), &asked);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let member = Dispatch::new(vec![Box::new(AskedByResolve(asked.clone()))]);
+        asked_for_every_site("wrap_resolve_member", member, &asked);
+    }
+}
