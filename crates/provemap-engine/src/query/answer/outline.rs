@@ -8,6 +8,8 @@ use super::text::is_source;
 use super::*;
 use crate::role;
 use regex::Regex;
+use std::cell::LazyCell;
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 /// Kinds that are parts of a definition or of the file itself, not something a file is read for.
@@ -149,7 +151,7 @@ fn declares(text: &str, lex: &Lex, from: usize, to: usize) -> bool {
         }
     }
     let code = String::from_utf8_lossy(&code);
-    let mut brackets = Brackets::default();
+    let parameters = LazyCell::new(|| const_parameters(&code));
     WORD.captures_iter(&code).any(|found| {
         let (matched, word) = (found.get(0).unwrap(), &found[1]);
         let before = &code[..matched.start()];
@@ -182,35 +184,38 @@ fn declares(text: &str, lex: &Lex, from: usize, to: usize) -> bool {
             && &named[1] != "_"
             && !before.ends_with(['$', '\'', '#'])
             && !pointer
-            && !(word == "const" && brackets.in_generics(&code, matched.start()))
+            && !(word == "const" && parameters.contains(&matched.start()))
     })
 }
 
-/// The brackets open at a place of a call. The call is gone through once, from one place asked about to a later one.
-#[derive(Default)]
-struct Brackets {
-    open: Vec<char>,
-    last: char,
-    read: usize,
-}
-
-impl Brackets {
-    /// Whether the innermost bracket still open at `at` of `code` is `<`: what follows it there is a parameter of
-    /// generics. `at` is not before the place asked about last.
-    fn in_generics(&mut self, code: &str, at: usize) -> bool {
-        for c in code[self.read..at].chars() {
-            match c {
-                '(' | '[' | '{' | '<' => self.open.push(c),
-                // the `>` of `->` and `=>` closes nothing
-                '>' if !matches!(self.last, '-' | '=') => _ = self.open.pop_if(|o| *o == '<'),
-                // a `<` still open here compared or shifted
-                ')' | ']' | '}' => while self.open.pop() == Some('<') {},
-                ';' => while self.open.pop_if(|o| *o == '<').is_some() {},
-                _ => {}
-            }
-            self.last = c;
+/// Where a `const` of `code` stands directly inside a `<` and its `>`: it is a parameter of generics there. A `<` opens
+/// generics only when a `>` closes it before its group or statement ends. The code is gone through once.
+fn const_parameters(code: &str) -> HashSet<usize> {
+    let mut words = code.match_indices("const").map(|(at, _)| at).peekable();
+    let mut parameters = HashSet::new();
+    // each open bracket, and for a `<` the places of `const` directly inside it
+    let mut open: Vec<(char, Vec<usize>)> = vec![];
+    let mut last = ' ';
+    for (at, c) in code.char_indices() {
+        if words.next_if_eq(&at).is_some()
+            && let Some(('<', inside)) = open.last_mut()
+        {
+            inside.push(at);
         }
-        self.read = at;
-        self.open.last() == Some(&'<')
+        match c {
+            '(' | '[' | '{' | '<' => open.push((c, vec![])),
+            // the `>` of `->` and `=>` closes nothing
+            '>' if !matches!(last, '-' | '=') => {
+                if let Some((_, inside)) = open.pop_if(|(bracket, _)| *bracket == '<') {
+                    parameters.extend(inside);
+                }
+            }
+            // a `<` still open here compared or shifted
+            ')' | ']' | '}' => while open.pop().is_some_and(|(bracket, _)| bracket == '<') {},
+            ';' => while open.pop_if(|(bracket, _)| *bracket == '<').is_some() {},
+            _ => {}
+        }
+        last = c;
     }
+    parameters
 }

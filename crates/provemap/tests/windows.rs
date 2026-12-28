@@ -4497,9 +4497,14 @@ fn explore_says_which_macro_calls_of_an_outlined_file_write_declarations() {
             "src/after.rs",
             "define!(impl<const N: usize, const M: usize> A for B<N, M> {}, const BAR: u8 = 1);\n",
         ),
+        // a `<` that no `>` closes in its group compares or shifts: the `const` after it declares
+        (
+            "src/stack.rs",
+            "c!(X = 1 << 2, const N: u8 = 3);\nd!(a < b, const N: u8 = 3);\n",
+        ),
         (
             "src/words.rs",
-            "sql!(select type from t);\nquery!(a union b);\nraw!(&raw const x, &raw const a::B);\nsql! { select mod from t }\nbounds!(impl<T: Fn(u8) -> u8, const K: usize> Vec<(u8, u8)>);\nbounds!(<const N: usize, const M: usize>, <T, const K>);\nquery!(a union b, c union d);\n",
+            "sql!(select type from t);\nquery!(a union b);\nraw!(&raw const x, &raw const a::B);\nsql! { select mod from t }\nbounds!(impl<T: Fn(u8) -> u8, const K: usize> Vec<(u8, u8)>);\nbounds!(<const N: usize, const M: usize>, <T, const K>);\nquery!(a union b, c union d);\nb!(<T> => <U, const N: usize>);\n",
         ),
         (
             "src/example.rs",
@@ -4537,6 +4542,7 @@ fn explore_says_which_macro_calls_of_an_outlined_file_write_declarations() {
         ("src/forms.rs", "0 definitions", "1,2,3,4,5,6,7,8"),
         ("src/handle.rs", "2 definitions", "1,2,3,4,5,6,7,8"),
         ("src/after.rs", "0 definitions", "1"),
+        ("src/stack.rs", "0 definitions", "1,2"),
         ("src/many.rs", "0 definitions", "1,2,3,4,5,6,7,8, 2 more"),
     ] {
         for view in ["outline", ""] {
