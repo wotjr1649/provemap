@@ -25,11 +25,9 @@ const PARSE_LIMIT: Duration = Duration::from_secs(10);
 /// At most this many candidate targets are stored; more is `unresolved ambiguous_name` with the count.
 const MAX_CANDIDATES: usize = 10;
 const NONE: u32 = u32::MAX;
-/// The kinds of a binding that holds a value: it yields to any other definition of the same name.
+/// The kinds of a binding that holds a value. It is a definition at file level only, and it yields to any other definition
+/// of the same name.
 const VALUE_KINDS: [&str; 2] = ["constant", "variable"];
-/// The kinds that are no definition inside a node that holds locals: a value, and the Java `enum` and `record` of the
-/// adapter's own patterns.
-const FILE_KINDS: [&str; 4] = ["constant", "variable", "enum", "record"];
 
 /// What a language adds to the shared adapter: its tables, grammar and versions; [Rules] hold what a tags file cannot say.
 pub struct Spec {
@@ -113,8 +111,7 @@ pub trait Rules: Sync {
     fn bound<'t>(&self, name: Node<'t>) -> Vec<Node<'t>> {
         vec![name]
     }
-    /// Whether what is declared inside `node` is a local (or, for a value, a member), so that a [FILE_KINDS] definition there
-    /// is none. `parent` is the node around it.
+    /// Whether what a value is bound to inside `node` is a local or a member, so no definition. `parent` is the node around it.
     fn holds_locals(&self, _node: Node<'_>, _parent: Option<Node<'_>>) -> bool {
         false
     }
@@ -380,7 +377,7 @@ impl StaticQuery {
             if f.def {
                 let kind = def_kind(f.suffix);
                 let value = VALUE_KINDS.contains(&kind);
-                if FILE_KINDS.contains(&kind) && it.in_body {
+                if value && it.in_body {
                     continue;
                 }
                 let enclosing = it.enclosing;

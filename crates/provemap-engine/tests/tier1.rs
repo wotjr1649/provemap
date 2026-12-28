@@ -2612,8 +2612,8 @@ fn a_go_package_level_var_or_const_is_a_definition() {
 
 #[test]
 fn a_java_enum_or_record_is_a_definition_at_the_top_and_nested() {
-    // no field, no enum constant, no record component, none declared in a body that runs; an annotation type is not one of
-    // the two
+    // no field, no enum constant, no record component; a type declared in a body is one as a local class is, with its
+    // members; an annotation type is not one of the two
     let (syms, _) = extract_in(
         &JAVA,
         "A.java",
@@ -2673,7 +2673,11 @@ fn a_java_enum_or_record_is_a_definition_at_the_top_and_nested() {
             "\n",
             "            record Deeper() {}\n",
             "        }\n",
-            "        enum Kind { W }\n",
+            "        enum Kind {\n",
+            "            W;\n",
+            "\n",
+            "            void k() {}\n",
+            "        }\n",
             "        switch (k) {\n",
             "            case 1:\n",
             "                record InSwitch() {}\n",
@@ -2683,6 +2687,8 @@ fn a_java_enum_or_record_is_a_definition_at_the_top_and_nested() {
             "        }\n",
             "        class Helper {\n",
             "            record OfLocalClass() {}\n",
+            "\n",
+            "            void help() {}\n",
             "        }\n",
             "    }\n",
             "}\n",
@@ -2701,13 +2707,25 @@ fn a_java_enum_or_record_is_a_definition_at_the_top_and_nested() {
             "enum|a.A.E",
             "method|a.A.E.e",
             "record|a.A.R",
+            "record|a.A.R.InCompact",
             "method|a.A.R.twice",
             "interface|a.A.In",
             "enum|a.A.In.OfInterface",
             "record|a.A.In.Also",
+            "record|a.A.A.InConstructor",
+            "enum|a.A.InStatic",
+            "record|a.A.InInitializer",
+            "record|a.A.InLambda",
             "method|a.A.m",
+            "record|a.A.m.Local",
             "method|a.A.m.Local.half",
+            "record|a.A.m.Local.Deeper",
+            "enum|a.A.m.Kind",
+            "method|a.A.m.Kind.k",
+            "record|a.A.m.InSwitch",
             "class|a.A.m.Helper",
+            "record|a.A.m.Helper.OfLocalClass",
+            "method|a.A.m.Helper.help",
             "enum|a.Top",
             "record|a.Pair",
         ]
@@ -2718,8 +2736,14 @@ fn a_java_enum_or_record_is_a_definition_at_the_top_and_nested() {
     };
     assert_eq!(parent_of("a.A.E.e"), Some("a.A.E".into()));
     assert_eq!(parent_of("a.A.R.twice"), Some("a.A.R".into()));
-    // a local record is no symbol: its method keeps the record's name in its own and hangs from the method around it
-    assert_eq!(parent_of("a.A.m.Local.half"), Some("a.A.m".into()));
+    assert_eq!(parent_of("a.A.m.Local"), Some("a.A.m".into()));
+    assert_eq!(parent_of("a.A.m.Local.half"), Some("a.A.m.Local".into()));
+    assert_eq!(parent_of("a.A.m.Kind.k"), Some("a.A.m.Kind".into()));
+    assert_eq!(parent_of("a.A.m.Helper.help"), Some("a.A.m.Helper".into()));
+    assert_eq!(
+        parent_of("a.A.m.Helper.OfLocalClass"),
+        Some("a.A.m.Helper".into())
+    );
 }
 
 #[test]
@@ -2774,23 +2798,49 @@ fn a_path_from_a_java_record_takes_no_call_of_its_methods() {
     assert!(text.contains("no linked path from R to T.helper"), "{text}");
 }
 
-/// A record declared in another method is out of scope at a construction: the one candidate is the record of the file.
+/// A candidate is found by name and kind, not by scope: every record of a name is one, the body that declares it included.
 #[test]
-fn a_java_record_local_to_a_method_is_no_construction_candidate() {
+fn a_java_construction_lists_the_records_of_its_name_whatever_body_declares_them() {
     let (_, data) = build(
         "java_local_record",
         &[
             ("R.java", "record R(int x) {}\n"),
             (
                 "Driver.java",
-                "class Driver {\n    void start() {\n        new R(1);\n    }\n\n    void elsewhere() {\n        record R(int x) {}\n    }\n}\n",
+                concat!(
+                    "class Driver {\n",
+                    "    void elsewhere() {\n",
+                    "        new R(0);\n",
+                    "    }\n",
+                    "\n",
+                    "    void m() {\n",
+                    "        record R(int x) {}\n",
+                    "        new R(1);\n",
+                    "    }\n",
+                    "\n",
+                    "    void only() {\n",
+                    "        record L(int x) {}\n",
+                    "        new L(2);\n",
+                    "    }\n",
+                    "}\n",
+                ),
             ),
         ],
     );
     let e = edges_of(&data, "Driver.java");
-    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!(e.len(), 3, "{e:?}");
+    for edge in &e[..2] {
+        assert!(
+            edge.ends_with(
+                "|type_ref.class|candidate|ambiguous_name|java.name|NULL|Driver.java:Driver.m.R | R.java:R"
+            ),
+            "{e:?}"
+        );
+    }
     assert!(
-        e[0].ends_with("|type_ref.class|candidate|short_name|java.name|NULL|R.java:R"),
+        e[2].ends_with(
+            "|type_ref.class|candidate|short_name|java.name|NULL|Driver.java:Driver.only.L"
+        ),
         "{e:?}"
     );
 }

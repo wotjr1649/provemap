@@ -497,9 +497,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   the blank name apart, is a symbol from the adapter's own patterns; `import` and `package` produce nothing. Files are `.go`.
   **Java** (the owner fork of tree-sitter-java 3.1.0): classes, interfaces and methods, and enums and records from the adapter's own
   patterns, qualified from the package and every enclosing declaration (a method or constructor names what lies inside it too;
-  constructors, fields, enum constants and annotation types have no symbol). An enum or record declared in a method,
-  constructor, initializer or lambda body is a local and no symbol; its methods, which the pinned pattern stores, keep its
-  name in their qualified names and have the definition around it for a parent. Calls (`calls.call`, receiver from the invocation's object) target methods, so overloads are one candidate set, `implements`
+  constructors, fields, enum constants and annotation types have no symbol). A type declared in a body (of a method, constructor,
+  initializer or lambda) is a definition as well, with its members. A candidate is found by name and kind, not by scope, so a
+  local type is one for a site of its name in any body. Calls (`calls.call`, receiver from the invocation's object) target methods, so overloads are one candidate set, `implements`
   sites (`type_list`) target interfaces, a construction is `type_ref.class`, targeting classes and records, and a superclass
   `extends.class`, targeting classes.
   Files are `.java`, `.jav` and `.jsh`. Both sites' spans are the name node.
@@ -519,6 +519,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   TypeScript resolver reads (`ambient_module` symbols, and `reference` symbols), made by the TypeScript module's functions, for files of the four extensions
   only (as before the transition: a `.es6` file has none); they have no parent. A file whose parse fails stores no facts, so none of them; the failed input
   withdraws every proof of the graph (`input_pending`) until it parses.
+- **Two limits of links to a function, in every form it is written in** (TypeScript, JavaScript and, for the second,
+  Python): a construction (`new f()`) takes a function of that name as its target whether or not that function can be
+  constructed (an arrow, a generator or an `async` function cannot); and `path` follows a call of a generator into its
+  body, although the body runs only when the result is iterated.
 - **Rust** (tree-sitter-rust): modules, `use` trees including `as` aliases, `pub use` re-exports, path-qualified calls
   and type paths resolve. Method calls are never `resolved` (owner decision 2026-12-04): their candidates are the
   methods of that name (impl or trait items taking `self`), `candidate` with `receiver_unknown`, or `unresolved` with

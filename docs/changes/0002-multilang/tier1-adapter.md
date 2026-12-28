@@ -30,9 +30,8 @@ qualifier from the parent node); `prefix` (what every top-level qualified name o
 (the owner of a top-level definition that no scope encloses, a Go method's receiver type); `ref_edge` (which row of `refs` a
 reference takes when several rows share its suffix, see below); `bound` (the names a definition's captured `@name` node
 binds: the node itself, or the identifiers of a destructuring pattern or a tuple or list target, which a query cannot
-follow down); `holds_locals` (whether what is declared inside a node is a local or, for a value, a member: a JavaScript
-function or class static block and the initializer of a `for`, a Python function or class, a Java block, constructor body
-or switch block). None of them reads another file, the store or the network.
+follow down); `holds_locals` (whether what a value is bound to inside a node is a local or a member: a JavaScript
+function or class static block and the initializer of a `for`, a Python function or class). None of them reads another file, the store or the network.
 
 `Spec` tables, one row per upstream capture suffix the language uses: `defs: suffix → symbol kind` (for example
 `definition.function → function`, `method` by `Rules` where the container says so) and `refs: suffix → (edge kind, target
@@ -75,7 +74,7 @@ such a file keeps the label, has no symbols and shows the language's tier in `st
    a language's rules say otherwise) and `Site` (`span` = the `@name` node, whatever node the pattern's `@reference` capture
    marks, so a call whose capture is its argument list in Java and JavaScript and a whole class in C# has one span meaning;
    `name`, `qualifier`). Duplicates differ by the store's ordinal. Output order is `(start byte, kind)`. One definition match
-   can give several symbols (step 5's `bound`). A `constant`, `variable`, `enum` or `record` inside a node that
+   can give several symbols (step 5's `bound`). A `constant` or `variable` inside a node that
    `holds_locals` names gives none; and a `constant` or `variable` match gives none for a name node that another definition
    match already names, so that one declaration gives one symbol.
 
@@ -281,7 +280,7 @@ before the language counts.
 |---|---|---|---|
 | `go` | tree-sitter-go v0.25.0 `1547678a…`, registry crate | function, method, type / call, type | method qualified as `Recv.M` from the receiver type; the `type_spec` name also matches the reference pattern (drop it); package `var`/`const`/`import`/`package` patterns have no prefix and are ignored; our own patterns give each name of a package-level `const` (`constant`) or `var` (`variable`), `_` apart (owner decision 2026-12-29); struct and interface kinds from the `type` field |
 | `c#` | tree-sitter-c-sharp v0.25.0 `3db5b2b5…`, registry crate (usable from 2026-12-23, D-045; this row is written from the v0.24.0 `tags.scm` and is compared with v0.25.0's before adoption) | class, interface, method, module / class, interface, send | `reference.interface` and `reference.class` (from `base_list`, whose capture is the whole class) map to `extends`/`implements` rows and take the `@name` span; base-list names such as `List<T>` or `A.B` give the last type name and a qualifier; `namespace A.B` is not matched by the `identifier` pattern; struct, enum, record, constructor, property absent; file-scoped namespaces; unqualified method calls absent; duplicate `@module` pattern ignored |
-| `java` | owner fork wotjr1649/tree-sitter-java v3.1.0 `e4705f14…`, git rev | class, method, interface / call (capture on the argument list), implementation, class | site span is the `@name` node, not the argument list; our own patterns give `enum` and `record`, those declared in a method, constructor, initializer or lambda body apart (owner decision 2026-12-29); constructor, field, enum constant and annotation type absent; qualified name from package and nesting; overloads are candidate sets; receiver from the parent `method_invocation`; `reference.class` has two rows, `type_ref` for `new X()` and `extends` when the name's parent is a `superclass` (`Rules::ref_edge`, giving the site kind `extends.class`), both targeting classes, a construction records too |
+| `java` | owner fork wotjr1649/tree-sitter-java v3.1.0 `e4705f14…`, git rev | class, method, interface / call (capture on the argument list), implementation, class | site span is the `@name` node, not the argument list; our own patterns give `enum` and `record`, those declared in a body too (owner decision 2026-12-29); constructor, field, enum constant and annotation type absent; qualified name from package and nesting; overloads are candidate sets; receiver from the parent `method_invocation`; `reference.class` has two rows, `type_ref` for `new X()` and `extends` when the name's parent is a `superclass` (`Rules::ref_edge`, giving the site kind `extends.class`), both targeting classes, a construction records too |
 | `javascript` | owner fork wotjr1649/tree-sitter-javascript v6.1.0 `63a6eb56…`, git rev | method, class, function, constant / call, class | `require` excluded by the query; `constructor` excluded by the query; `new a.B()` names `B` with qualifier `a`; member-call receiver from the parent; our own patterns give each name of a file-level `const`/`using` (`constant`) or `let`/`var` (`variable`) that holds no function, destructured names too, where file level is what the TypeScript partition does not mark local, a `for`'s variables apart; one name whose value is a function in any form (a generator expression, in parentheses) is a `function` (owner decision 2026-12-29); `export default` and `module.exports` give no symbol by themselves; one grammar serves `.js`, `.jsx`, `.mjs`, `.cjs` |
 
 **One source per language.** The owner forks keep the registry crate names, and a registry crate and its fork export the same C
