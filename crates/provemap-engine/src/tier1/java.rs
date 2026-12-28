@@ -86,6 +86,12 @@ impl Rules for JavaRules {
         default
     }
 
+    /// Every local declaration of Java is in a block, a constructor body or a switch block: those of methods,
+    /// constructors, initializers and lambdas.
+    fn holds_locals(&self, node: Node<'_>, _parent: Option<Node<'_>>) -> bool {
+        matches!(node.kind(), "block" | "constructor_body" | "switch_block")
+    }
+
     /// The package, when the file has an intact package declaration.
     fn prefix(&self, root: Node<'_>, text: &str) -> Option<String> {
         let mut cursor = root.walk();

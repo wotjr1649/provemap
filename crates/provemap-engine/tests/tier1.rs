@@ -1460,7 +1460,7 @@ fn the_go_and_java_pins_and_spec_digests_are_bumped_together() {
     const GO_PIN: (&str, &str, &str, u32, u32) = (
         "1547678a9da59885853f5f5cc8a99cc203fa2e2c",
         "144b2b17084b1c575f4bdfed6fc9f64f560cb5fa1972ea5978d73d105f206b5b",
-        "2c614cc1a4c0d0c0bf9c03989ec3563a632944c438bba635ad00be836b2a28f9",
+        "48ee8f9547a18f78e47fb76edb69a228dbb9987588479904cae727000e19cb9a",
         2,
         1,
     );
@@ -2555,6 +2555,14 @@ fn a_go_package_level_var_or_const_is_a_definition() {
             "\n",
             "const d, _ = 1, 2\n",
             "\n",
+            "const one, two, three = 1, 2, 3\n",
+            "const _, known = 1, 2\n",
+            "\n",
+            "const (\n",
+            "\tfirst, second = 3, 4\n",
+            "\tnext, later\n",
+            ")\n",
+            "\n",
             "var _ I = (*T)(nil)\n",
             "\n",
             "type T struct{ F int }\n",
@@ -2587,6 +2595,14 @@ fn a_go_package_level_var_or_const_is_a_definition() {
             "constant|B",
             "constant|C",
             "constant|d",
+            "constant|one",
+            "constant|two",
+            "constant|three",
+            "constant|known",
+            "constant|first",
+            "constant|second",
+            "constant|next",
+            "constant|later",
             "struct|T",
             "variable|handler",
             "function|F",
@@ -2596,7 +2612,8 @@ fn a_go_package_level_var_or_const_is_a_definition() {
 
 #[test]
 fn a_java_enum_or_record_is_a_definition_at_the_top_and_nested() {
-    // no field, no enum constant, no record component; an annotation type is not one of the two
+    // no field, no enum constant, no record component, none declared in a body that runs; an annotation type is not one of
+    // the two
     let (syms, _) = extract_in(
         &JAVA,
         "A.java",
@@ -2615,7 +2632,7 @@ fn a_java_enum_or_record_is_a_definition_at_the_top_and_nested() {
             "\n",
             "    record R(int x) {\n",
             "        R {\n",
-            "            x++;\n",
+            "            record InCompact() {}\n",
             "        }\n",
             "\n",
             "        static int shared = 1;\n",
@@ -2625,9 +2642,48 @@ fn a_java_enum_or_record_is_a_definition_at_the_top_and_nested() {
             "        }\n",
             "    }\n",
             "\n",
-            "    void m() {\n",
+            "    interface In {\n",
+            "        enum OfInterface { Y }\n",
+            "\n",
+            "        record Also() {}\n",
+            "    }\n",
+            "\n",
+            "    A() {\n",
+            "        record InConstructor() {}\n",
+            "    }\n",
+            "\n",
+            "    static {\n",
+            "        enum InStatic { Z }\n",
+            "    }\n",
+            "\n",
+            "    {\n",
+            "        record InInitializer() {}\n",
+            "    }\n",
+            "\n",
+            "    Runnable run = () -> {\n",
+            "        record InLambda() {}\n",
+            "    };\n",
+            "\n",
+            "    void m(int k) {\n",
             "        int local = 1;\n",
-            "        record Local(int y) {}\n",
+            "        record Local(int y) {\n",
+            "            int half() {\n",
+            "                return y / 2;\n",
+            "            }\n",
+            "\n",
+            "            record Deeper() {}\n",
+            "        }\n",
+            "        enum Kind { W }\n",
+            "        switch (k) {\n",
+            "            case 1:\n",
+            "                record InSwitch() {}\n",
+            "                break;\n",
+            "            default:\n",
+            "                break;\n",
+            "        }\n",
+            "        class Helper {\n",
+            "            record OfLocalClass() {}\n",
+            "        }\n",
             "    }\n",
             "}\n",
             "\n",
@@ -2646,8 +2702,12 @@ fn a_java_enum_or_record_is_a_definition_at_the_top_and_nested() {
             "method|a.A.E.e",
             "record|a.A.R",
             "method|a.A.R.twice",
+            "interface|a.A.In",
+            "enum|a.A.In.OfInterface",
+            "record|a.A.In.Also",
             "method|a.A.m",
-            "record|a.A.m.Local",
+            "method|a.A.m.Local.half",
+            "class|a.A.m.Helper",
             "enum|a.Top",
             "record|a.Pair",
         ]
@@ -2658,6 +2718,8 @@ fn a_java_enum_or_record_is_a_definition_at_the_top_and_nested() {
     };
     assert_eq!(parent_of("a.A.E.e"), Some("a.A.E".into()));
     assert_eq!(parent_of("a.A.R.twice"), Some("a.A.R".into()));
+    // a local record is no symbol: its method keeps the record's name in its own and hangs from the method around it
+    assert_eq!(parent_of("a.A.m.Local.half"), Some("a.A.m".into()));
 }
 
 #[test]
@@ -2710,6 +2772,27 @@ fn a_path_from_a_java_record_takes_no_call_of_its_methods() {
         .value
         .text;
     assert!(text.contains("no linked path from R to T.helper"), "{text}");
+}
+
+/// A record declared in another method is out of scope at a construction: the one candidate is the record of the file.
+#[test]
+fn a_java_record_local_to_a_method_is_no_construction_candidate() {
+    let (_, data) = build(
+        "java_local_record",
+        &[
+            ("R.java", "record R(int x) {}\n"),
+            (
+                "Driver.java",
+                "class Driver {\n    void start() {\n        new R(1);\n    }\n\n    void elsewhere() {\n        record R(int x) {}\n    }\n}\n",
+            ),
+        ],
+    );
+    let e = edges_of(&data, "Driver.java");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(
+        e[0].ends_with("|type_ref.class|candidate|short_name|java.name|NULL|R.java:R"),
+        "{e:?}"
+    );
 }
 
 #[test]

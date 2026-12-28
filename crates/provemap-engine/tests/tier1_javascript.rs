@@ -1214,6 +1214,55 @@ fn a_javascript_value_binding_is_no_call_and_no_construction_target() {
     );
 }
 
+/// A value that is a function in any form of syntax makes its binding one function, a call target, which names what lies
+/// inside it; a value that only holds or runs a function does not.
+#[test]
+fn a_binding_of_a_function_in_any_form_is_one_function_and_a_call_target() {
+    let text = concat!(
+        "const direct = () => 1;\n",
+        "const wrapped = (() => 1);\n",
+        "const twice = ((function () {}));\n",
+        "export const gen = function* () { function inner() {} yield 1; };\n",
+        "var later = async function* () {};\n",
+        "let waits = (async () => 1);\n",
+        "const value = (1);\n",
+        "const made = (() => 1)();\n",
+        "const listed = [() => 1];\n",
+        "const { part } = function () {};\n",
+        "function caller() { direct(); wrapped(); twice(); gen(); later(); waits(); }\n",
+    );
+    let (syms, _) = extract("a.js", text);
+    assert_eq!(
+        kinds_and_names(&syms),
+        [
+            "function|direct",
+            "function|wrapped",
+            "function|twice",
+            "function|gen",
+            "function|gen.inner",
+            "function|later",
+            "function|waits",
+            "constant|value",
+            "constant|made",
+            "constant|listed",
+            "constant|part",
+            "function|caller",
+        ]
+    );
+    let (_, data) = build("function_forms", &[("a.js", text)]);
+    let e = edges_of(&data, "a.js");
+    // `made` calls what it wraps; the six calls of `caller` each have the one binding of their name
+    for name in ["direct", "wrapped", "twice", "gen", "later", "waits"] {
+        let target = format!("|candidate|short_name|js.name|NULL|a.js:{name}");
+        assert_eq!(
+            e.iter().filter(|l| l.ends_with(&target)).count(),
+            1,
+            "{name}: {e:?}"
+        );
+    }
+    assert_eq!(e.len(), 6, "{e:?}");
+}
+
 #[test]
 fn a_javascript_binding_added_changed_and_removed_equals_a_full_rebuild() {
     let (root, data, mut ix) = fixture_graph("bindings");

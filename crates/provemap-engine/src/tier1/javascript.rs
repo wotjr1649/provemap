@@ -37,7 +37,8 @@ pub static SPEC: Spec = Spec {
 };
 
 /// File level is what the TypeScript extractor does not mark local: a `const`, `let` or `using` of the file itself, and a `var`
-/// wherever no function holds it. A binding the pinned patterns capture as a function stays that function.
+/// wherever no function holds it. A binding the pinned patterns capture as a function stays that function, and one they do
+/// not, whose value is a function all the same, is a function too ([Rules::symbol_kind]).
 const BINDINGS: &str = r#"
 (program (lexical_declaration kind: "const" (variable_declarator name: (_) @name) @definition.constant))
 (program (lexical_declaration kind: "let" (variable_declarator name: (_) @name) @definition.variable))
@@ -63,6 +64,22 @@ fn function_valued(node: Option<Node<'_>>) -> bool {
     node.is_some_and(|n| matches!(n.kind(), "arrow_function" | "function_expression"))
 }
 
+/// Whether the value of a declarator is a function in any form of syntax: an arrow, a function or a generator expression,
+/// or one of them in parentheses. The pinned patterns see only the first two, bare.
+fn function_in_any_form(mut node: Node<'_>) -> bool {
+    while node.kind() == "parenthesized_expression" {
+        let mut cursor = node.walk();
+        let inner = node
+            .named_children(&mut cursor)
+            .find(|c| c.kind() != "comment");
+        let Some(inner) = inner else {
+            return false;
+        };
+        node = inner;
+    }
+    node.kind() == "generator_function" || function_valued(Some(node))
+}
+
 fn intact(n: Node<'_>) -> bool {
     !(n.has_error() || n.is_error() || n.is_missing())
 }
@@ -86,7 +103,9 @@ impl Rules for JavaScriptRules {
                     "property_identifier" | "private_property_identifier"
                 )
             }),
-            "variable_declarator" => function_valued(node.child_by_field_name("value"))
+            "variable_declarator" => node
+                .child_by_field_name("value")
+                .is_some_and(function_in_any_form)
                 .then(|| node.child_by_field_name("name"))
                 .flatten()
                 .filter(|n| n.kind() == "identifier"),
@@ -112,13 +131,21 @@ impl Rules for JavaScriptRules {
         text.get(name.byte_range()).filter(|n| !n.is_empty())
     }
 
+    /// A binding of one name whose value is a function is a function, in whatever form the value is written.
     fn symbol_kind(
         &self,
         default: &'static str,
-        _item: Node<'_>,
+        item: Node<'_>,
         _enclosing: Option<Node<'_>>,
     ) -> &'static str {
-        default
+        let function = item.kind() == "variable_declarator"
+            && item
+                .child_by_field_name("name")
+                .is_some_and(|n| n.kind() == "identifier")
+            && item
+                .child_by_field_name("value")
+                .is_some_and(function_in_any_form);
+        if function { "function" } else { default }
     }
 
     /// The identifiers of an object or array pattern, in source order, without its keys and default values.

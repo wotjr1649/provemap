@@ -39,8 +39,10 @@ pub static SPEC: Spec = Spec {
 };
 
 /// Each name of a package-level `const` or `var`, alone or in a group; one inside a function is under no `source_file`.
+/// A `const_spec` of this grammar puts its `name` field on the first of several names only, so every identifier directly
+/// under it is taken: its type is a `type_identifier` or another type, its values are under an `expression_list`.
 const VALUES: &str = r#"
-((source_file (const_declaration (const_spec name: (identifier) @name) @definition.constant))
+((source_file (const_declaration (const_spec (identifier) @name) @definition.constant))
   (#not-eq? @name "_"))
 ((source_file (var_declaration (var_spec name: (identifier) @name) @definition.variable))
   (#not-eq? @name "_"))

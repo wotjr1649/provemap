@@ -482,6 +482,14 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   `.pyi` and `.pyw`; each name a module-level assignment binds is a `constant`, in an `if`, `try`, `with`, `match` or loop block too and in a
   tuple, list or chained target; a function's locals, a class body's attributes, and the names of a `for`, `with ... as` or augmented
   assignment are none.
+  Known to be left out of the definitions, so that a name answer falls back to the lines that hold the name and an outline says
+  nothing of them: Go type aliases (`type A = B`); Java annotation types (`@interface`) and the `module` of `module-info.java`;
+  Python `type X = …`, a name bound by `:=` and a name a function binds through `global`; JavaScript an anonymous
+  `export default` function or class, what is assigned to `module.exports.x`, `exports.x` or `window.x` unless it is a bare
+  function or arrow, an assignment that declares nothing and `export * as ns`. The binding of a JavaScript class expression
+  is listed as a `constant`, not a class, and a generator expression or a function in parentheses is a `function` only as the
+  value of a file-level declaration: bound by an assignment or an object pair, or inside a function or a block with
+  `const` or `let`, it gives no symbol.
   **Go** (tree-sitter-go 0.25.0): functions, methods and types (kind `struct` or `interface` from the type field, else `type`); a method is
   qualified `Recv.M` from its receiver type and has no parent; call sites (identifier or selector field, also in parentheses; qualifier
   from the operand chain) target functions and methods, every `type_identifier` outside a type's own name is a `type_ref.type` site
@@ -489,19 +497,22 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   the blank name apart, is a symbol from the adapter's own patterns; `import` and `package` produce nothing. Files are `.go`.
   **Java** (the owner fork of tree-sitter-java 3.1.0): classes, interfaces and methods, and enums and records from the adapter's own
   patterns, qualified from the package and every enclosing declaration (a method or constructor names what lies inside it too;
-  constructors, fields, enum constants and annotation types have no symbol); calls (`calls.call`, receiver from the invocation's object) target methods, so overloads are one candidate set, `implements`
+  constructors, fields, enum constants and annotation types have no symbol). An enum or record declared in a method,
+  constructor, initializer or lambda body is a local and no symbol; its methods, which the pinned pattern stores, keep its
+  name in their qualified names and have the definition around it for a parent. Calls (`calls.call`, receiver from the invocation's object) target methods, so overloads are one candidate set, `implements`
   sites (`type_list`) target interfaces, a construction is `type_ref.class`, targeting classes and records, and a superclass
   `extends.class`, targeting classes.
   Files are `.java`, `.jav` and `.jsh`. Both sites' spans are the name node.
   **JavaScript** (the owner fork of tree-sitter-javascript v6.1.0, one grammar for `.js`, `.jsx`, `.mjs`, `.cjs`; the detector decides ownership, so
   other extensions it gives JavaScript without content, such as `.es6`, belong to it too, and one it cannot decide without content stays unowned and is counted by its label):
   methods, classes, functions and constants from the pinned patterns (a function or arrow bound by a declarator, an assignment or an object pair is a
-  function; `constructor` is no symbol, an `export` of an assignment of a literal or call is a constant); a class, function, method, constructor
+  function, and so is the one name of a file-level declaration whose value is a function in any other form, a generator expression or a function
+  in parentheses; `constructor` is no symbol, an `export` of an assignment of a literal or call is a constant); a class, function, method, constructor
   and such a binding name what lies inside them. The adapter's own patterns add each name a file-level binding of another value declares
   (also inside an object or array pattern): `const` and `using` are `constant`, `let` and `var` `variable`. File level is what the
   TypeScript partition does not mark local: a `const`, `let` or `using` of the file itself (exported too), and a `var` that no function
-  or class static block holds, the initializer of a `for` apart. A loop's variable and a catch parameter are no symbol, and no binding
-  is a call or construction target. `calls.call` sites (identifier, or the property of a member call with the receiver chain of identifiers,
+  or class static block holds, the initializer of a `for` apart. A loop's variable and a catch parameter are no symbol, and no
+  `constant` or `variable` is a call or construction target. `calls.call` sites (identifier, or the property of a member call with the receiver chain of identifiers,
   properties, `this` or `super` as qualifier; `require` is no site) target functions and methods; a construction is `type_ref.class`,
   naming the last identifier of its constructor (`new a.B()` names `B` with qualifier `a`; a span of the whole constructor expression) and targeting classes and
   functions. `export default` and `module.exports` give no symbol by themselves. The partition also stores the two side inputs the
@@ -1387,8 +1398,9 @@ SEP      = two or more spaces
   Much else that runs is not followed, among it what a language calls on its own, what an attribute or a decorator adds,
   a call that the graph holds no link and no site for, and the functions of a module or an `impl` block a chain starts
   at. In Python the body of a class counts as run by making one, although a plain `x = f()` there runs when the class is
-  defined. `outline` lists the definitions of a file without locals,
-  imports, fields and variants, and the headings of a document; of a file no
+  defined. `outline` lists the definitions that the extractor of the file's language recognizes, without locals,
+  imports, fields and variants, and the headings of a document (section 7 names what the Tier 1 languages are known to
+  leave out); of a file no
   language indexes it says `not read (language not indexed)`. `outline` lists what the index parsed: a definition inside
   a part that does not parse can be missing, and a `not read (unparsed)` line gives the lines of such parts (a part
   where only a token is missing is not among them). The same line names, wherever they stand, the macro calls of a Rust
