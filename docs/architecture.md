@@ -1375,12 +1375,19 @@ SEP      = two or more spaces
   defined. `outline` lists the definitions of a file without locals,
   imports, fields and variants, and the headings of a document; of a file no
   language indexes it says `not read (language not indexed)`. `outline` lists what the index parsed: a definition inside
-  a part that does not parse can be missing, and a `not read (unparsed)` line gives the lines of such parts (eight at
-  most; a part where only a token is missing is not among them). The same line gives the lines of each macro call of a
-  Rust file that stands as an item of a module, `impl` or trait and whose tokens write a declaration: `fn`, `struct`,
-  `enum`, `union`, `trait`, `type`, `const`, `static` or `mod` before a name, comments and strings apart (a
-  metavariable, a lifetime, `*const` and a const parameter of generics declare nothing). What such a call declares is not
-  in the graph; a call inside a function body, whose items are local, is not named. An indirect user of `impact` has the
+  a part that does not parse can be missing, and a `not read (unparsed)` line gives the lines of such parts (a part
+  where only a token is missing is not among them). So can what a macro call of a Rust file writes, wherever the call
+  stands, in the body of a function too: it is not in the graph, and the same line gives the lines of each call whose
+  tokens write a declaration. That is, comments and strings apart, a word before a name and what its form takes after
+  the name: `fn` and `(` or `<`; `struct`, `enum`, `union` or `trait` and `{`, `;`, `(`, `<`, `:` or `where`; `type`
+  and `=`, `;`, `<`, `:` or `where`; `const` or `static` (`static ref` and `static mut` too) and `:` or `=`; `mod` and
+  `{` or `;`. A metavariable, a lifetime, `const _`, a `*const` or `&raw const` pointer and a `const` directly inside an
+  open `<`, a parameter of generics, declare nothing. The test reads words and does not expand the macro. Where the form
+  does not settle it, it errs towards naming: syntax of a macro's own that writes such a form is named although it may
+  declare nothing. It stays silent about a name written without what its form takes (`struct Handle` at the end of a
+  call) and about what a macro makes without these words. Lines of parts that overlap or meet on a line are one range.
+  The line names eight ranges at most and counts the rest; where there are more, those with a part that does not parse
+  are named before the others, and the named ones are in the order of the file. An indirect user of `impact` has the
   level of the weakest link between it and what is asked about, `scoped` where one of those is.
   In the walk of `impact` a function with no linked user
   is under `no user` only when nothing but the name of a definition names it, in code or in a file of a language nothing

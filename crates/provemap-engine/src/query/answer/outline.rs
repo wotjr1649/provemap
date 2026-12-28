@@ -73,33 +73,44 @@ pub(super) fn rows(files: &mut Files, path: &str, warnings: &mut Warnings) -> Re
         });
     }
     rows.sort_by_key(|row| row.lines[0]);
-    // a definition in a part that does not parse, or written in a macro call that stands as an item, can be missing
-    // from the list, so the answer says where those are
+    // a definition in a part that does not parse, or written among the tokens of a macro call, can be missing from the
+    // list, so the answer says where those are
     if let Some(doc) = &doc
         && super::lex::grammar(&doc.info.language).is_some()
     {
         let lex = files.lex(doc);
-        let mut spans = lex.errors.clone();
-        for (from, to) in item_macro_calls(c, path)? {
-            if declares(doc.text(), lex, from, to) {
-                spans.push((from, to));
+        let lines = |&(from, to): &(usize, usize)| {
+            (doc.line(from), doc.line(to.saturating_sub(1).max(from)))
+        };
+        let calls = lex.calls.iter();
+        let calls = calls.filter(|&&(from, to)| declares(doc.text(), lex, from, to));
+        // the first and last line of each part, and whether something in it does not parse
+        let mut spans: Vec<_> = (lex.errors.iter().map(|span| (lines(span), true)))
+            .chain(calls.map(|span| (lines(span), false)))
+            .collect();
+        spans.sort_unstable();
+        // parts that share a line are one
+        spans.dedup_by(|next, kept| {
+            let shared = next.0.0 <= kept.0.1;
+            if shared {
+                kept.0.1 = kept.0.1.max(next.0.1);
+                kept.1 |= next.1;
             }
-        }
+            shared
+        });
+        let more = spans.len().saturating_sub(UNREAD_SHOWN);
+        // where not all are named, what does not parse keeps its places before the calls
+        spans.sort_by_key(|&(at, unparsed)| (!unparsed, at));
+        spans.truncate(UNREAD_SHOWN);
         spans.sort_unstable();
         let mut parts: Vec<String> = spans
             .into_iter()
-            .map(|(from, to)| {
-                let first = doc.line(from);
-                match doc.line(to.saturating_sub(1).max(from)) {
-                    last if last > first => format!("{first}-{last}"),
-                    _ => first.to_string(),
-                }
+            .map(|((first, last), _)| match last > first {
+                true => format!("{first}-{last}"),
+                false => first.to_string(),
             })
             .collect();
-        parts.dedup();
         if !parts.is_empty() {
-            let more = parts.len().saturating_sub(UNREAD_SHOWN);
-            parts.truncate(UNREAD_SHOWN);
             if more > 0 {
                 parts.push(format!(" {more} more"));
             }
@@ -118,27 +129,15 @@ pub(super) fn rows(files: &mut Files, path: &str, warnings: &mut Warnings) -> Re
     Ok(rows)
 }
 
-/// Where the macro calls stand that are items of a Rust module, `impl` or trait: what their tokens declare is not in
-/// the graph.
-fn item_macro_calls(c: &Connection, path: &str) -> Result<Vec<(usize, usize)>> {
-    Ok(c.prepare_cached(
-        // a signature marks code past the depth bound, which is no macro call
-        "SELECT item_start, item_end FROM symbols WHERE path = ?1 AND kind = ?2 AND signature IS NULL",
-    )?
-    .query_map(params![path, crate::rust::kind::MACRO_ITEMS], |r| {
-        Ok((places::offset(r.get(0)?), places::offset(r.get(1)?)))
-    })?
-    .collect::<rusqlite::Result<_>>()?)
-}
-
-/// Whether the text from `from` to `to` writes a declaration, its comments and strings apart: one of the words that
-/// declare before a name. A metavariable, a lifetime, `*const` and a const parameter of generics declare nothing.
+/// Whether the text from `from` to `to` writes a declaration, its comments and strings apart: a word that declares,
+/// a name, and what the word's form takes after it. A metavariable, a lifetime, a `*const` or `&raw const` pointer and a
+/// const parameter of generics declare nothing.
 fn declares(text: &str, lex: &Lex, from: usize, to: usize) -> bool {
-    static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
-        let declaration =
-            r"\b(fn|struct|enum|union|trait|type|const|static|mod)\s+(?:r#)?([^\W\d]\w*)";
-        Regex::new(declaration).unwrap()
+    static WORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(fn|struct|enum|union|trait|type|const|static|mod)\s+").unwrap()
     });
+    static NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:(?:ref|mut)\s+)*(?:r#)?([^\W\d]\w*)\s*").unwrap());
     let Some(call) = text.get(from..to) else {
         return false;
     };
@@ -150,16 +149,55 @@ fn declares(text: &str, lex: &Lex, from: usize, to: usize) -> bool {
         }
     }
     let code = String::from_utf8_lossy(&code);
-    DECLARATION.captures_iter(&code).any(|found| {
-        let (word, name) = (found.get(1).unwrap(), found.get(2).unwrap());
-        let before = &code[..word.start()];
+    WORD.captures_iter(&code).any(|found| {
+        let (matched, word) = (found.get(0).unwrap(), &found[1]);
+        let before = &code[..matched.start()];
+        let Some(named) = NAME.captures(&code[matched.end()..]) else {
+            return false;
+        };
+        let after = &code[matched.end() + named[0].len()..];
+        let bounded = after
+            .strip_prefix("where")
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+        let formed = match word {
+            "fn" => after.starts_with(['(', '<']),
+            "struct" | "enum" | "union" | "trait" => {
+                bounded || after.starts_with(['{', ';', '(', '<', ':'])
+            }
+            "type" => bounded || after.starts_with(['=', ';', '<', ':']),
+            "mod" => after.starts_with(['{', ';']),
+            _ => after.starts_with([':', '=']),
+        };
         let spaced = before.trim_end();
-        let generic = word.as_str() == "const"
-            && spaced.ends_with(['<', ','])
-            && code[name.end()..].trim_start().starts_with(':');
-        !before.ends_with(['$', '\'', '#'])
-            && !spaced.ends_with('*')
-            && !generic
-            && name.as_str() != "_"
+        let pointer = word == "const"
+            && (spaced.ends_with('*')
+                || spaced
+                    .strip_suffix("raw")
+                    .is_some_and(|rest| rest.trim_end().ends_with('&')));
+        formed
+            && &named[1] != "_"
+            && !before.ends_with(['$', '\'', '#'])
+            && !pointer
+            && !(word == "const" && in_generics(before))
     })
+}
+
+/// Whether the innermost bracket still open at the end of `code` is `<`: what follows it there is a parameter of
+/// generics.
+fn in_generics(code: &str) -> bool {
+    let mut open = vec![];
+    let mut last = ' ';
+    for c in code.chars() {
+        match c {
+            '(' | '[' | '{' | '<' => open.push(c),
+            // the `>` of `->` and `=>` closes nothing
+            '>' if !matches!(last, '-' | '=') => _ = open.pop_if(|o| *o == '<'),
+            // a `<` still open here compared or shifted
+            ')' | ']' | '}' => while open.pop() == Some('<') {},
+            ';' => while open.pop_if(|o| *o == '<').is_some() {},
+            _ => {}
+        }
+        last = c;
+    }
+    open.last() == Some(&'<')
 }
