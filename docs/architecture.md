@@ -477,24 +477,34 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   suffix `.err` (`calls.call.err`); with no target it is `unresolved parse_error`, not `no_such_target`. Resolution reads only
   its own partition by name and kind: a qualified site with 1 to 10 targets is `candidate` `receiver_unknown`, an unqualified one
   `short_name` (1) or `ambiguous_name` (2 to 10), more than 10 is `unresolved ambiguous_name` with the count, none is
-  `no_such_target`; decider `py.name` (`go.name`, `java.name`, `js.name`); never `resolved`. Python files are `.py`, `.pyi` and `.pyw`.
+  `no_such_target`; decider `py.name` (`go.name`, `java.name`, `js.name`); never `resolved`. A `constant` or `variable` is a symbol at
+  file level only, and a declaration that already is a function or another constant gives that one symbol. Python files are `.py`,
+  `.pyi` and `.pyw`; each name a module-level assignment binds is a `constant`, in an `if`, `try`, `with`, `match` or loop block too and in a
+  tuple, list or chained target; a function's locals, a class body's attributes, and the names of a `for`, `with ... as` or augmented
+  assignment are none.
   **Go** (tree-sitter-go 0.25.0): functions, methods and types (kind `struct` or `interface` from the type field, else `type`); a method is
   qualified `Recv.M` from its receiver type and has no parent; call sites (identifier or selector field, also in parentheses; qualifier
   from the operand chain) target functions and methods, every `type_identifier` outside a type's own name is a `type_ref.type` site
-  (qualifier: the package of a `pkg.T`) targeting types; package `var`, `const`, `import` and `package` produce nothing. Files are `.go`.
-  **Java** (the owner fork of tree-sitter-java 3.1.0): classes, interfaces and methods, qualified from the package and every enclosing
-  declaration (an enum, record, method or constructor names what lies inside it; enums, records, constructors and fields have no
-  symbol); calls (`calls.call`, receiver from the invocation's object) target methods, so overloads are one candidate set, `implements`
-  sites (`type_list`) target interfaces, a construction is `type_ref.class` and a superclass `extends.class`, both targeting classes.
+  (qualifier: the package of a `pkg.T`) targeting types; each name of a package-level `const` (kind `constant`) or `var` (`variable`),
+  the blank name apart, is a symbol from the adapter's own patterns; `import` and `package` produce nothing. Files are `.go`.
+  **Java** (the owner fork of tree-sitter-java 3.1.0): classes, interfaces and methods, and enums and records from the adapter's own
+  patterns, qualified from the package and every enclosing declaration (a method or constructor names what lies inside it too;
+  constructors, fields, enum constants and annotation types have no symbol); calls (`calls.call`, receiver from the invocation's object) target methods, so overloads are one candidate set, `implements`
+  sites (`type_list`) target interfaces, a construction is `type_ref.class`, targeting classes and records, and a superclass
+  `extends.class`, targeting classes.
   Files are `.java`, `.jav` and `.jsh`. Both sites' spans are the name node.
   **JavaScript** (the owner fork of tree-sitter-javascript v6.1.0, one grammar for `.js`, `.jsx`, `.mjs`, `.cjs`; the detector decides ownership, so
   other extensions it gives JavaScript without content, such as `.es6`, belong to it too, and one it cannot decide without content stays unowned and is counted by its label):
   methods, classes, functions and constants from the pinned patterns (a function or arrow bound by a declarator, an assignment or an object pair is a
   function; `constructor` is no symbol, an `export` of an assignment of a literal or call is a constant); a class, function, method, constructor
-  and such a binding name what lies inside them. `calls.call` sites (identifier, or the property of a member call with the receiver chain of identifiers,
+  and such a binding name what lies inside them. The adapter's own patterns add each name a file-level binding of another value declares
+  (also inside an object or array pattern): `const` and `using` are `constant`, `let` and `var` `variable`. File level is what the
+  TypeScript partition does not mark local: a `const`, `let` or `using` of the file itself (exported too), and a `var` that no function
+  or class static block holds, the initializer of a `for` apart. A loop's variable and a catch parameter are no symbol, and no binding
+  is a call or construction target. `calls.call` sites (identifier, or the property of a member call with the receiver chain of identifiers,
   properties, `this` or `super` as qualifier; `require` is no site) target functions and methods; a construction is `type_ref.class`,
   naming the last identifier of its constructor (`new a.B()` names `B` with qualifier `a`; a span of the whole constructor expression) and targeting classes and
-  functions. `export default`, destructuring and `module.exports` give no symbol. The partition also stores the two side inputs the
+  functions. `export default` and `module.exports` give no symbol by themselves. The partition also stores the two side inputs the
   TypeScript resolver reads (`ambient_module` symbols, and `reference` symbols), made by the TypeScript module's functions, for files of the four extensions
   only (as before the transition: a `.es6` file has none); they have no parent. A file whose parse fails stores no facts, so none of them; the failed input
   withdraws every proof of the graph (`input_pending`) until it parses.

@@ -1,6 +1,7 @@
 //! Python on tree-sitter-python v0.25.0 (tier-1 adapter contract §2). Upstream `tags.scm` has exactly four patterns: a module-level
 //! assignment to an identifier, a class, a function and a call whose function is an identifier or the last identifier of an
-//! attribute. The adapter adds no pattern; the rules below say the scopes and the receiver.
+//! attribute. The adapter adds one pattern, for every assignment: at module level (in an `if`, `try`, `with` or loop block too) each
+//! name it binds is a constant. The rules below say the scopes, those names and the receiver.
 
 use super::{Rules, Spec, StaticQuery};
 use crate::model::EdgeKind;
@@ -12,7 +13,7 @@ pub static SPEC: Spec = Spec {
     language: || tree_sitter_python::LANGUAGE.into(),
     grammar_commit: "293fdc02038ee2bf0e2e206711b69c90ac0d413f",
     tags: tree_sitter_python::TAGS_QUERY,
-    extra: None,
+    extra: Some("(assignment left: (_) @name) @definition.constant\n"),
     defs: &[
         ("definition.class", "class"),
         ("definition.function", "function"),
@@ -26,7 +27,7 @@ pub static SPEC: Spec = Spec {
     ignored: &[],
     decider: "py.name",
     rules: &PythonRules,
-    extractor_version: 1,
+    extractor_version: 2,
     resolver_version: 1,
 };
 
@@ -51,6 +52,29 @@ impl Rules for PythonRules {
             return None;
         }
         text.get(name.byte_range()).filter(|n| !n.is_empty())
+    }
+
+    /// An identifier, or the identifiers of a tuple or list target; an attribute or a subscript binds no name.
+    fn bound<'t>(&self, name: Node<'t>) -> Vec<Node<'t>> {
+        let mut names = vec![];
+        let mut stack = vec![name];
+        while let Some(node) = stack.pop() {
+            match node.kind() {
+                "identifier" => names.push(node),
+                "pattern_list" | "tuple_pattern" | "list_pattern" | "list_splat_pattern" => {
+                    let mut cursor = node.walk();
+                    let parts: Vec<Node> = node.named_children(&mut cursor).collect();
+                    stack.extend(parts.into_iter().rev());
+                }
+                _ => {}
+            }
+        }
+        names
+    }
+
+    /// A function's names are locals and a class body's are attributes.
+    fn holds_locals(&self, node: Node<'_>, _parent: Option<Node<'_>>) -> bool {
+        matches!(node.kind(), "class_definition" | "function_definition")
     }
 
     /// A `def` directly in a class body is a method; blocks (`if`, `for`, `with`) are not Python scopes.

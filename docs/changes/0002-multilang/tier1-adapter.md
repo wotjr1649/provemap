@@ -125,7 +125,8 @@ sentence) are updated in the same pull request.
 
 Upstream `tags.scm` at that commit has exactly four patterns: module-level `identifier = …` and `identifier: T` with or
 without a value (`definition.constant`, the grammar's `assignment` node), `class_definition`, `function_definition`, and
-`call` whose function is an identifier or the last identifier of an attribute (`reference.call`). The adapter adds no pattern.
+`call` whose function is an identifier or the last identifier of an attribute (`reference.call`). The adapter adds one pattern, every
+`assignment` (`definition.constant`), for the module-level names the pinned one leaves out (owner decision 2026-12-29).
 `Spec` rows: `definition.class → class`, `definition.function → function` (`method` when the parent scope is a class body),
 `definition.constant → constant`; `reference.call → (calls, [function, method, class])`.
 
@@ -135,10 +136,11 @@ without a value (`definition.constant`, the grammar's `assignment` node), `class
 | `def f` / `async def f` at module level or inside a function | `function`; nested qualified `outer.inner` |
 | `def m` directly in a class body | `method`, qualified `C.m` |
 | module-level `NAME = …`, `NAME: T = …`, `NAME: T`, `__all__ = […]` | `constant` (upstream captures them all; a constant is never a call target) |
+| module-level `x, y = …`, `A = B = …`, and an assignment in a module-level `if`, `try`, `with`, `match` or loop block | one `constant` for each name bound (owner decision 2026-12-29) |
 | `f(…)`, `obj.m(…)`, `a.b.m(…)` | call site; name = last identifier; qualifier = the receiver text when it is a dotted identifier chain, else none |
 | inner `super()` of `super().m()` | site `super` (a plain identifier call), `no_such_target` like `print`; `m` has no qualifier |
 | Item span of a decorated definition | the `class_definition`/`function_definition` node, excluding its decorators |
-| Not extracted, no row, no edge | imports and aliases (`import`, `from … as`), base classes, bare decorators, calls of calls (`f()()`, outer part of `getattr(o, n)()`), subscript or lambda calls, class attributes, tuple/augmented/nested-block assignments, annotations in definitions, dynamic dispatch (`getattr`, `eval`, monkeypatching, `functools.partial`), docstrings |
+| Not extracted, no row, no edge | imports and aliases (`import`, `from … as`), base classes, bare decorators, calls of calls (`f()()`, outer part of `getattr(o, n)()`), subscript or lambda calls, class attributes, locals, augmented assignments, attribute or subscript targets, the names of a `for` or `with … as`, annotations in definitions, dynamic dispatch (`getattr`, `eval`, monkeypatching, `functools.partial`), docstrings |
 
 Consequence: aliasing hides targets (`from m import f as g; g()` gives `no_such_target`), and a call through an object is only
 ever a candidate set of every same-named method of the partition.
@@ -268,10 +270,10 @@ before the language counts.
 
 | Id (label) | Pin and source | Suffixes used: definitions / references | Gaps and rules |
 |---|---|---|---|
-| `go` | tree-sitter-go v0.25.0 `1547678a…`, registry crate | function, method, type / call, type | method qualified as `Recv.M` from the receiver type; the `type_spec` name also matches the reference pattern (drop it); package `var`/`const`/`import`/`package` patterns have no prefix and are ignored; struct and interface kinds from the `type` field |
+| `go` | tree-sitter-go v0.25.0 `1547678a…`, registry crate | function, method, type / call, type | method qualified as `Recv.M` from the receiver type; the `type_spec` name also matches the reference pattern (drop it); package `var`/`const`/`import`/`package` patterns have no prefix and are ignored; our own patterns give each name of a package-level `const` (`constant`) or `var` (`variable`), `_` apart (owner decision 2026-12-29); struct and interface kinds from the `type` field |
 | `c#` | tree-sitter-c-sharp v0.25.0 `3db5b2b5…`, registry crate (usable from 2026-12-23, D-045; this row is written from the v0.24.0 `tags.scm` and is compared with v0.25.0's before adoption) | class, interface, method, module / class, interface, send | `reference.interface` and `reference.class` (from `base_list`, whose capture is the whole class) map to `extends`/`implements` rows and take the `@name` span; base-list names such as `List<T>` or `A.B` give the last type name and a qualifier; `namespace A.B` is not matched by the `identifier` pattern; struct, enum, record, constructor, property absent; file-scoped namespaces; unqualified method calls absent; duplicate `@module` pattern ignored |
-| `java` | owner fork wotjr1649/tree-sitter-java v3.1.0 `e4705f14…`, git rev | class, method, interface / call (capture on the argument list), implementation, class | site span is the `@name` node, not the argument list; enum, record, constructor, field absent; qualified name from package and nesting; overloads are candidate sets; receiver from the parent `method_invocation`; `reference.class` has two rows, `type_ref` for `new X()` and `extends` when the name's parent is a `superclass` (`Rules::ref_edge`, giving the site kind `extends.class`), both targeting classes |
-| `javascript` | owner fork wotjr1649/tree-sitter-javascript v6.1.0 `63a6eb56…`, git rev | method, class, function, constant / call, class | `require` excluded by the query; `constructor` excluded by the query; `new a.B()` names `B` with qualifier `a`; member-call receiver from the parent; `export default`, destructuring, `module.exports` absent; one grammar serves `.js`, `.jsx`, `.mjs`, `.cjs` |
+| `java` | owner fork wotjr1649/tree-sitter-java v3.1.0 `e4705f14…`, git rev | class, method, interface / call (capture on the argument list), implementation, class | site span is the `@name` node, not the argument list; our own patterns give `enum` and `record` (owner decision 2026-12-29); constructor, field, enum constant and annotation type absent; qualified name from package and nesting; overloads are candidate sets; receiver from the parent `method_invocation`; `reference.class` has two rows, `type_ref` for `new X()` and `extends` when the name's parent is a `superclass` (`Rules::ref_edge`, giving the site kind `extends.class`), both targeting classes, a construction records too |
+| `javascript` | owner fork wotjr1649/tree-sitter-javascript v6.1.0 `63a6eb56…`, git rev | method, class, function, constant / call, class | `require` excluded by the query; `constructor` excluded by the query; `new a.B()` names `B` with qualifier `a`; member-call receiver from the parent; our own patterns give each name of a file-level `const`/`using` (`constant`) or `let`/`var` (`variable`) that holds no function, destructured names too, where file level is what the TypeScript partition does not mark local, a `for`'s variables apart (owner decision 2026-12-29); `export default` and `module.exports` give no symbol by themselves; one grammar serves `.js`, `.jsx`, `.mjs`, `.cjs` |
 
 **One source per language.** The owner forks keep the registry crate names, and a registry crate and its fork export the same C
 symbol; linking both is undefined. Two checks: a test over `Cargo.lock` requires exactly one package of each grammar name with the

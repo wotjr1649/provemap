@@ -121,6 +121,8 @@
   "app/objects.js": {
    "symbols": [
     "class|Inner|Inner|:",
+    "constant|Named|Named|:",
+    "constant|api|api|:",
     "function|reset|reset|:",
     "function|start|start|:",
     "function|stop|stop|:",
@@ -139,6 +141,7 @@
   },
   "app/mod.mjs": {
    "symbols": [
+    "constant|m|m|:",
     "function|fromMod|fromMod|:"
    ],
    "sites": []
@@ -199,9 +202,11 @@
    "site|calls.call|run|190..193"
   ],
   "app/objects.js": [
+   "symbol|constant|api|6..9|6..70|api = {\n  start: () => {},\n  stop: function () {},\n  other: 1,\n}",
    "symbol|function|start|16..21|16..31|start: () => {}",
    "symbol|function|stop|35..39|35..55|stop: function () {}",
    "symbol|function|reset|77..82|73..99|api.reset = function () {}",
+   "symbol|constant|Named|108..113|108..141|Named = class Inner {\n  go() {}\n}",
    "symbol|class|Inner|122..127|116..141|class Inner {\n  go() {}\n}",
    "symbol|method|go|132..134|132..139|go() {}"
   ],
@@ -211,6 +216,7 @@
    "site|calls.call|helper|32..38"
   ],
   "app/mod.mjs": [
+   "symbol|constant|m|13..14|13..18|m = 1",
    "symbol|function|fromMod|37..44|28..62|function fromMod() {\n  return m;\n}"
   ],
   "app/old.cjs": [

@@ -1,7 +1,7 @@
 //! Java on the owner fork of tree-sitter-java v3.1.0 (tier-1 adapter contract §3, row `java`). Upstream `tags.scm` has seven patterns:
 //! a class, a method, a method invocation (the `@reference` capture is its argument list), an interface, the types of a `type_list`
-//! (`implements`, an interface's `extends`), the type of an object creation and a superclass. The adapter adds no pattern; the rules
-//! below say the package and nesting, the receiver and which edge kind a `reference.class` is.
+//! (`implements`, an interface's `extends`), the type of an object creation and a superclass. The adapter adds two patterns, for an
+//! `enum` and a `record`; the rules below say the package and nesting, the receiver and which edge kind a `reference.class` is.
 
 use super::{Rules, Spec, StaticQuery};
 use crate::model::EdgeKind;
@@ -13,11 +13,15 @@ pub static SPEC: Spec = Spec {
     language: || tree_sitter_java::LANGUAGE.into(),
     grammar_commit: "e4705f1491030829f80bd0792acbe31a2e0d0c2f",
     tags: tree_sitter_java::TAGS_QUERY,
-    extra: None,
+    extra: Some(
+        "(enum_declaration name: (identifier) @name) @definition.enum\n(record_declaration name: (identifier) @name) @definition.record\n",
+    ),
     defs: &[
         ("definition.class", "class"),
         ("definition.method", "method"),
         ("definition.interface", "interface"),
+        ("definition.enum", "enum"),
+        ("definition.record", "record"),
     ],
     refs: &[
         ("reference.call", EdgeKind::Calls, &["method"]),
@@ -26,15 +30,16 @@ pub static SPEC: Spec = Spec {
             EdgeKind::Implements,
             &["interface"],
         ),
-        // a construction (the first row, the default) and a superclass (picked by the rules) share one capture
-        ("reference.class", EdgeKind::TypeRef, &["class"]),
+        // a construction (the first row, the default) and a superclass (picked by the rules) share one capture; a record can be
+        // made and not extended, an enum neither
+        ("reference.class", EdgeKind::TypeRef, &["class", "record"]),
         ("reference.class", EdgeKind::Extends, &["class"]),
     ],
     ignored: &[],
     decider: "java.name",
     rules: &JavaRules,
-    extractor_version: 1,
-    resolver_version: 1,
+    extractor_version: 2,
+    resolver_version: 2,
 };
 
 pub fn extractor() -> StaticQuery {

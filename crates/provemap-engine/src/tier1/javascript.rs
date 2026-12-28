@@ -1,8 +1,9 @@
 //! JavaScript on the owner fork of tree-sitter-javascript v6.1.0 (tier-1 adapter contract §3, row `javascript`). Upstream `tags.scm` has eleven
 //! patterns: a method (not `constructor`), a class, a named function, a function or arrow bound by a `const`/`let` or `var` declarator, an
 //! assignment or an object pair, a call of an identifier (not `require`), a member call (the `@reference` capture is its argument list), a
-//! construction and an `export` of an assignment (a constant). The adapter adds no pattern; the rules below say which nodes are scopes, what a
-//! construction names and the receiver of a member call. The partition also stores the two side inputs the TypeScript resolver reads
+//! construction and an `export` of an assignment (a constant). The adapter adds patterns for the file-level bindings that hold another value:
+//! a `const` or `using` is a constant, a `let` or `var` a variable. The rules below say which nodes are scopes, which names a pattern
+//! binds, where a binding is a local, what a construction names and the receiver of a member call. The partition also stores the two side inputs the TypeScript resolver reads
 //! from JavaScript files (`ambient_module`, `reference`), made by the TypeScript module's own functions.
 
 use super::{Rules, Spec, StaticQuery};
@@ -15,12 +16,13 @@ pub static SPEC: Spec = Spec {
     language: || tree_sitter_javascript::LANGUAGE.into(),
     grammar_commit: "63a6eb56334b0f7a9045426e49986db1708a21b6",
     tags: tree_sitter_javascript::TAGS_QUERY,
-    extra: None,
+    extra: Some(BINDINGS),
     defs: &[
         ("definition.method", "method"),
         ("definition.class", "class"),
         ("definition.function", "function"),
         ("definition.constant", "constant"),
+        ("definition.variable", "variable"),
     ],
     refs: &[
         ("reference.call", EdgeKind::Calls, &["function", "method"]),
@@ -30,9 +32,20 @@ pub static SPEC: Spec = Spec {
     ignored: &["doc"],
     decider: "js.name",
     rules: &JavaScriptRules,
-    extractor_version: 1,
+    extractor_version: 2,
     resolver_version: 1,
 };
+
+/// File level is what the TypeScript extractor does not mark local: a `const`, `let` or `using` of the file itself, and a `var`
+/// wherever no function holds it. A binding the pinned patterns capture as a function stays that function.
+const BINDINGS: &str = r#"
+(program (lexical_declaration kind: "const" (variable_declarator name: (_) @name) @definition.constant))
+(program (lexical_declaration kind: "let" (variable_declarator name: (_) @name) @definition.variable))
+(program (export_statement declaration: (lexical_declaration kind: "const" (variable_declarator name: (_) @name) @definition.constant)))
+(program (export_statement declaration: (lexical_declaration kind: "let" (variable_declarator name: (_) @name) @definition.variable)))
+(program (using_declaration (variable_declarator name: (_) @name) @definition.constant))
+(variable_declaration (variable_declarator name: (_) @name) @definition.variable)
+"#;
 
 pub fn extractor() -> StaticQuery {
     StaticQuery::new(&SPEC)
@@ -106,6 +119,50 @@ impl Rules for JavaScriptRules {
         _enclosing: Option<Node<'_>>,
     ) -> &'static str {
         default
+    }
+
+    /// The identifiers of an object or array pattern, in source order, without its keys and default values.
+    fn bound<'t>(&self, name: Node<'t>) -> Vec<Node<'t>> {
+        if !matches!(name.kind(), "object_pattern" | "array_pattern") {
+            return vec![name];
+        }
+        let mut names = vec![];
+        let mut stack = vec![name];
+        while let Some(node) = stack.pop() {
+            match node.kind() {
+                "identifier" | "shorthand_property_identifier_pattern" => names.push(node),
+                "object_pattern" | "array_pattern" | "rest_pattern" => {
+                    let mut cursor = node.walk();
+                    let parts: Vec<Node> = node.named_children(&mut cursor).collect();
+                    stack.extend(parts.into_iter().rev());
+                }
+                "pair_pattern" => stack.extend(node.child_by_field_name("value")),
+                "assignment_pattern" | "object_assignment_pattern" => {
+                    stack.extend(node.child_by_field_name("left"))
+                }
+                _ => {}
+            }
+        }
+        names
+    }
+
+    /// A function or a class static block has its own `var`s, and the initializer of a `for` declares the loop's variables.
+    fn holds_locals(&self, node: Node<'_>, parent: Option<Node<'_>>) -> bool {
+        match node.kind() {
+            "function_declaration"
+            | "function_expression"
+            | "generator_function_declaration"
+            | "generator_function"
+            | "arrow_function"
+            | "method_definition"
+            | "class_static_block" => true,
+            "variable_declaration" => parent.is_some_and(|p| {
+                p.kind() == "for_statement"
+                    && p.child_by_field_name("initializer")
+                        .is_some_and(|i| i.id() == node.id())
+            }),
+            _ => false,
+        }
     }
 
     /// A construction names the last identifier of its constructor (`new a.B()` names `B`); a constructor that is any other expression
