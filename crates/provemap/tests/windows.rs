@@ -4487,9 +4487,19 @@ fn explore_says_which_macro_calls_of_an_outlined_file_write_declarations() {
             "src/forms.rs",
             "a! { static ref A: u8 = 0; }\nb! { static mut B: u8 = 0; }\nc! { struct C<T>(T); }\nd! { trait D: Send {} }\ne! { struct E where u8: Copy; }\nf! { mod f; }\ng! { impl X { const fn g<T>(t: T) {} } }\ndefine!(Foo, const BAR: u8 = 1 << 2;);\n",
         ),
+        // a word and a name where the call, a group of its tokens or an argument ends
+        (
+            "src/handle.rs",
+            "declare!(struct Handle);\ndeclare2!(struct Handle2, u32);\nnewtype!(pub struct M(f64));\nenum_of!(enum Color, Red, Green);\nfns!(fn alpha, fn beta);\nconst K: usize = sz!(fn y);\nb![type T];\nc! { static U }\npub fn z() {}\n",
+        ),
+        // a `const` after the parameters of generics in the same call
+        (
+            "src/after.rs",
+            "define!(impl<const N: usize, const M: usize> A for B<N, M> {}, const BAR: u8 = 1);\n",
+        ),
         (
             "src/words.rs",
-            "sql!(select type from t);\nquery!(a union b);\nraw!(&raw const x, &raw const a::B);\nsql! { select mod from t }\nbounds!(impl<T: Fn(u8) -> u8, const K: usize> Vec<(u8, u8)>);\n",
+            "sql!(select type from t);\nquery!(a union b);\nraw!(&raw const x, &raw const a::B);\nsql! { select mod from t }\nbounds!(impl<T: Fn(u8) -> u8, const K: usize> Vec<(u8, u8)>);\nbounds!(<const N: usize, const M: usize>, <T, const K>);\nquery!(a union b, c union d);\n",
         ),
         (
             "src/example.rs",
@@ -4525,6 +4535,8 @@ fn explore_says_which_macro_calls_of_an_outlined_file_write_declarations() {
         ("src/errmulti.rs", "0 definitions", "1-5"),
         ("src/follow.rs", "0 definitions", "1-3,4-6"),
         ("src/forms.rs", "0 definitions", "1,2,3,4,5,6,7,8"),
+        ("src/handle.rs", "2 definitions", "1,2,3,4,5,6,7,8"),
+        ("src/after.rs", "0 definitions", "1"),
         ("src/many.rs", "0 definitions", "1,2,3,4,5,6,7,8, 2 more"),
     ] {
         for view in ["outline", ""] {

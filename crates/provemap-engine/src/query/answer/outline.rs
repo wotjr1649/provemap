@@ -130,8 +130,8 @@ pub(super) fn rows(files: &mut Files, path: &str, warnings: &mut Warnings) -> Re
 }
 
 /// Whether the text from `from` to `to` writes a declaration, its comments and strings apart: a word that declares,
-/// a name, and what the word's form takes after it. A metavariable, a lifetime, a `*const` or `&raw const` pointer and a
-/// const parameter of generics declare nothing.
+/// a name, and after it what the word's form takes, or nothing more of the call, the group or the argument. A
+/// metavariable, a lifetime, a `*const` or `&raw const` pointer and a const parameter of generics declare nothing.
 fn declares(text: &str, lex: &Lex, from: usize, to: usize) -> bool {
     static WORD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\b(fn|struct|enum|union|trait|type|const|static|mod)\s+").unwrap()
@@ -149,6 +149,7 @@ fn declares(text: &str, lex: &Lex, from: usize, to: usize) -> bool {
         }
     }
     let code = String::from_utf8_lossy(&code);
+    let mut brackets = Brackets::default();
     WORD.captures_iter(&code).any(|found| {
         let (matched, word) = (found.get(0).unwrap(), &found[1]);
         let before = &code[..matched.start()];
@@ -159,15 +160,18 @@ fn declares(text: &str, lex: &Lex, from: usize, to: usize) -> bool {
         let bounded = after
             .strip_prefix("where")
             .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
-        let formed = match word {
-            "fn" => after.starts_with(['(', '<']),
-            "struct" | "enum" | "union" | "trait" => {
-                bounded || after.starts_with(['{', ';', '(', '<', ':'])
-            }
-            "type" => bounded || after.starts_with(['=', ';', '<', ':']),
-            "mod" => after.starts_with(['{', ';']),
-            _ => after.starts_with([':', '=']),
-        };
+        // where nothing follows the name, no form is ruled out; `union` is also an ordinary word
+        let ends = after.is_empty() || after.starts_with([')', ']', '}', ',']);
+        let formed = ends && word != "union"
+            || match word {
+                "fn" => after.starts_with(['(', '<']),
+                "struct" | "enum" | "union" | "trait" => {
+                    bounded || after.starts_with(['{', ';', '(', '<', ':'])
+                }
+                "type" => bounded || after.starts_with(['=', ';', '<', ':']),
+                "mod" => after.starts_with(['{', ';']),
+                _ => after.starts_with([':', '=']),
+            };
         let spaced = before.trim_end();
         let pointer = word == "const"
             && (spaced.ends_with('*')
@@ -178,26 +182,35 @@ fn declares(text: &str, lex: &Lex, from: usize, to: usize) -> bool {
             && &named[1] != "_"
             && !before.ends_with(['$', '\'', '#'])
             && !pointer
-            && !(word == "const" && in_generics(before))
+            && !(word == "const" && brackets.in_generics(&code, matched.start()))
     })
 }
 
-/// Whether the innermost bracket still open at the end of `code` is `<`: what follows it there is a parameter of
-/// generics.
-fn in_generics(code: &str) -> bool {
-    let mut open = vec![];
-    let mut last = ' ';
-    for c in code.chars() {
-        match c {
-            '(' | '[' | '{' | '<' => open.push(c),
-            // the `>` of `->` and `=>` closes nothing
-            '>' if !matches!(last, '-' | '=') => _ = open.pop_if(|o| *o == '<'),
-            // a `<` still open here compared or shifted
-            ')' | ']' | '}' => while open.pop() == Some('<') {},
-            ';' => while open.pop_if(|o| *o == '<').is_some() {},
-            _ => {}
+/// The brackets open at a place of a call. The call is gone through once, from one place asked about to a later one.
+#[derive(Default)]
+struct Brackets {
+    open: Vec<char>,
+    last: char,
+    read: usize,
+}
+
+impl Brackets {
+    /// Whether the innermost bracket still open at `at` of `code` is `<`: what follows it there is a parameter of
+    /// generics. `at` is not before the place asked about last.
+    fn in_generics(&mut self, code: &str, at: usize) -> bool {
+        for c in code[self.read..at].chars() {
+            match c {
+                '(' | '[' | '{' | '<' => self.open.push(c),
+                // the `>` of `->` and `=>` closes nothing
+                '>' if !matches!(self.last, '-' | '=') => _ = self.open.pop_if(|o| *o == '<'),
+                // a `<` still open here compared or shifted
+                ')' | ']' | '}' => while self.open.pop() == Some('<') {},
+                ';' => while self.open.pop_if(|o| *o == '<').is_some() {},
+                _ => {}
+            }
+            self.last = c;
         }
-        last = c;
+        self.read = at;
+        self.open.last() == Some(&'<')
     }
-    open.last() == Some(&'<')
 }
