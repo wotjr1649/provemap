@@ -67,7 +67,7 @@ ended by this.
 
 ## Known limits and defects
 
-Recorded only in the deleted files; limits that architecture.md or language-support.md state are not repeated.
+Recorded only in the deleted files, or found since and recorded here; limits that architecture.md or language-support.md state are not repeated.
 
 - The watcher's event channel is unbounded (`watch.rs`, `std::sync::mpsc::channel`); the bounded queue is only on the frozen branch (0001:2749–2752).
 - `new C()` stays `resolved` to the class although `tsc` answers both the class and the namespace declaration (0002:341).
@@ -83,3 +83,4 @@ Recorded only in the deleted files; limits that architecture.md or language-supp
 - CodeGraph as a comparison tool (S1(a) review; needed again for G2 of 0003): the machine code of its native kernel cannot be reviewed statically, and `init -y` could install git hooks when watching is disabled in a git repository, which the inputs of that run could not reach on Windows (`docs/changes/0002-multilang/s1-report.md` at the tag, lines 82–84).
 - The branch `poc/stage4-evidence-versioned-keys` (`e875512`) is local only; no tag preserves it.
 - A crate that exports an attribute macro named `test`, `bench`, `derive` or `global_allocator`, brought in by `#[macro_use] extern crate`, takes the name from the standard prelude unseen: links stay `resolved` although the macro may rewrite the item or add items (rustc 1.100.1; architecture.md §7). A correct fix needs the extractor, the resolver and invalidation.
+- Resolving Rust references can be very slow, and no limit of architecture.md §10 bounds its time (at `75cdffa5242106f74ce1a9cea015f762bd9e86d2`, Windows 11, invented Rust trees, single runs): every method call reads all methods of that name in the repository (800 identical files 66 s; 2,000 not finished at 840 s), and a reference to a local reads all bindings of that name in the file (three files of 20,000 lines, 233 s). Neither was met in the 12 Rust development corpora or in provemap's own tree. Adding or removing a `.rs` file resolves every Rust reference again, so it costs about as much as a full build. A third cost, the context of a file computed anew for every reference, is being corrected.
