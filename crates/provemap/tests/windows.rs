@@ -4441,6 +4441,144 @@ fn explore_says_where_a_file_it_outlines_does_not_parse() {
     }
 }
 
+/// A declaration written among the tokens of a macro call is not in the graph, so it can be missing from an outline:
+/// the answer says which lines those calls are.
+#[test]
+fn explore_says_which_macro_calls_of_an_outlined_file_write_declarations() {
+    let f = Fixture::new();
+    let many: String = (0..10)
+        .map(|i| format!("wrap! {{ fn f{i}() {{}} }}\n"))
+        .collect();
+    let calls: String = (1..10)
+        .map(|i| format!("thread_local! {{ static T{i}: u8 = 0; }}\n"))
+        .collect();
+    let past_the_cap = format!("{calls}pub fn ok() {{}}\nfn broken( {{\n");
+    f.files(&[
+        // in the body of a function and in an initializer, and in a `mod` and an `impl` inside a body
+        (
+            "src/body.rs",
+            "pub fn f() {\n    thread_local! { static X: u8 = 0; }\n    struct Y;\n}\npub const C: u8 = {\n    wrap! { struct Z; }\n    0\n};\n",
+        ),
+        (
+            "src/fnbody.rs",
+            "pub struct S;\npub fn outer() {\n    mod m { wrap! { pub fn hidden() {} } }\n    impl super::S {\n        fn f() {}\n        wrap! { fn held() {} }\n    }\n}\n",
+        ),
+        // what does not parse keeps its place before the calls
+        ("src/err.rs", &past_the_cap),
+        // lines named once, where ranges overlap or meet on a line; ranges that only follow each other stay two
+        (
+            "src/overlap.rs",
+            "wrap! {\n    fn a() {}\n} wrap! { fn b() {} }\n",
+        ),
+        (
+            "src/errmulti.rs",
+            "wrap! {\n    fn a() {}\n    fn b( ]\n    fn c() {}\n}\n",
+        ),
+        (
+            "src/follow.rs",
+            "wrap! {\n    fn a() {}\n}\nwrap! {\n    fn b() {}\n}\n",
+        ),
+        // what each form takes after the name, and a `const` that no open `<` holds
+        (
+            "src/local.rs",
+            "pub fn outer() {\n    mod m { pub fn visible() {} }\n    struct Local;\n    impl Local { fn method() {} }\n}\n",
+        ),
+        (
+            "src/forms.rs",
+            "a! { static ref A: u8 = 0; }\nb! { static mut B: u8 = 0; }\nc! { struct C<T>(T); }\nd! { trait D: Send {} }\ne! { struct E where u8: Copy; }\nf! { mod f; }\ng! { impl X { const fn g<T>(t: T) {} } }\ndefine!(Foo, const BAR: u8 = 1 << 2;);\n",
+        ),
+        // a word and a name where the call, a group of its tokens or an argument ends
+        (
+            "src/handle.rs",
+            "declare!(struct Handle);\ndeclare2!(struct Handle2, u32);\nnewtype!(pub struct M(f64));\nenum_of!(enum Color, Red, Green);\nfns!(fn alpha, fn beta);\nconst K: usize = sz!(fn y);\nb![type T];\nc! { static U }\npub fn z() {}\n",
+        ),
+        // a `const` after the parameters of generics in the same call
+        (
+            "src/after.rs",
+            "define!(impl<const N: usize, const M: usize> A for B<N, M> {}, const BAR: u8 = 1);\n",
+        ),
+        // a `<` that no `>` closes in its group compares or shifts: the `const` after it declares
+        (
+            "src/stack.rs",
+            "c!(X = 1 << 2, const N: u8 = 3);\nd!(a < b, const N: u8 = 3);\n",
+        ),
+        (
+            "src/words.rs",
+            "sql!(select type from t);\nquery!(a union b);\nraw!(&raw const x, &raw const a::B);\nsql! { select mod from t }\nbounds!(impl<T: Fn(u8) -> u8, const K: usize> Vec<(u8, u8)>);\nbounds!(<const N: usize, const M: usize>, <T, const K>);\nquery!(a union b, c union d);\nb!(<T> => <U, const N: usize>);\n",
+        ),
+        (
+            "src/example.rs",
+            "registry! {\n    /// Names seen so far.\n    static SEEN: Cell<u32> = Cell::new(0);\n    fn reset_seen() {}\n}\nthread_local! { static DEPTH: Cell<u8> = const { Cell::new(0) }; }\npub fn begin() {}\n",
+        ),
+        (
+            "src/kinds.rs",
+            "a! { pub struct A; }\nb! { enum B { X } }\nc! { union C { x: u8 } }\nd! { unsafe trait D {} }\ne! { type E = u8; }\nf!(pub(crate) const F: u8 = 1;);\ng! { mod g {} }\n",
+        ),
+        (
+            "src/nested.rs",
+            "mod inner {\n    wrap! { struct Held; }\n}\npub struct S;\nimpl S {\n    wrap! {\n        fn held() {}\n    }\n}\npub trait T {\n    wrap! { const HELD: u8; }\n}\n",
+        ),
+        ("src/many.rs", &many),
+        (
+            "src/both.rs",
+            "wrap! { fn held() {} }\nfn broken( {\n",
+        ),
+        (
+            "src/silent.rs",
+            "log_all!(a, b);\npub fn begin() {\n    println!(\"{}\", 1);\n}\nmacro_rules! make {\n    ($name:ident) => {\n        fn $name() {}\n        struct $name;\n    };\n}\nmake!(one);\nsay! {\n    // fn in_comment\n    /* struct InComment; */\n    \"static IN_STRING\"\n    r#\"mod in_raw\"#\n}\ntypes!(&'static str, *const u8, * const T, fn(u8) -> u8, const { 1 }, const _: ());\nbounds!(<const N: usize>, <T, const M: usize>);\n",
+        ),
+    ]);
+    f.run("index");
+    for (path, count, lines) in [
+        ("src/example.rs", "1 definition", "1-5,6"),
+        ("src/kinds.rs", "0 definitions", "1,2,3,4,5,6,7"),
+        ("src/nested.rs", "2 definitions", "2,6-8,11"),
+        ("src/body.rs", "3 definitions", "2,6"),
+        ("src/fnbody.rs", "3 definitions", "3,6"),
+        ("src/err.rs", "1 definition", "1,2,3,4,5,6,7,11, 2 more"),
+        ("src/overlap.rs", "0 definitions", "1-3"),
+        ("src/errmulti.rs", "0 definitions", "1-5"),
+        ("src/follow.rs", "0 definitions", "1-3,4-6"),
+        ("src/forms.rs", "0 definitions", "1,2,3,4,5,6,7,8"),
+        ("src/handle.rs", "2 definitions", "1,2,3,4,5,6,7,8"),
+        ("src/after.rs", "0 definitions", "1"),
+        ("src/stack.rs", "0 definitions", "1,2"),
+        ("src/many.rs", "0 definitions", "1,2,3,4,5,6,7,8, 2 more"),
+    ] {
+        for view in ["outline", ""] {
+            let (_, outline) = f.explore(path, view);
+            assert!(outline.lines().any(|l| l == count), "{outline}");
+            let said = format!("not read (unparsed): {path}:{lines}");
+            assert!(outline.lines().any(|l| l == said), "{said}\n{outline}");
+        }
+    }
+    // beside a part that does not parse, one line names both
+    let (_, outline) = f.explore("src/both.rs", "outline");
+    let said: Vec<_> = outline
+        .lines()
+        .filter(|l| l.starts_with("not read"))
+        .collect();
+    assert_eq!(said.len(), 1, "{outline}");
+    assert!(
+        said[0].starts_with("not read (unparsed): src/both.rs:1,"),
+        "{outline}"
+    );
+    for path in ["src/silent.rs", "src/words.rs", "src/local.rs"] {
+        let (_, outline) = f.explore(path, "outline");
+        assert!(!outline.contains("not read"), "{outline}");
+    }
+    // the lines the graph has are not those of a file that changed
+    f.files(&[("src/example.rs", "// moved\nregistry! { fn moved() {} }\n")]);
+    let (_, outline) = f.explore("src/example.rs", "outline");
+    assert!(
+        outline
+            .lines()
+            .any(|l| l == "changed since indexed: src/example.rs"),
+        "{outline}"
+    );
+    assert!(!outline.contains("unparsed"), "{outline}");
+}
+
 #[test]
 fn explore_keeps_every_answer_within_its_budget() {
     let f = Fixture::new();

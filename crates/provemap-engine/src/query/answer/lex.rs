@@ -14,6 +14,8 @@ pub(super) struct Lex {
     pub strings: Vec<(usize, usize)>,
     pub imports: Vec<(usize, usize)>,
     pub macros: Vec<(usize, usize)>,
+    /// The macro calls of Rust, each from the macro's name to the end of its tokens.
+    pub calls: Vec<(usize, usize)>,
     pub errors: Vec<(usize, usize)>,
     /// Object patterns of JavaScript and TypeScript: a name bound there is a member of what is taken apart.
     pub patterns: Vec<(usize, usize)>,
@@ -274,6 +276,7 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
                 lex.imports.push(range);
             }
             "token_tree" => lex.macros.push(range),
+            "macro_invocation" => lex.calls.push(range),
             "object_pattern" => lex.patterns.push(range),
             "decorator" => {
                 lex.decorators.push(range);

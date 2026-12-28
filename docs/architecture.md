@@ -1375,9 +1375,16 @@ SEP      = two or more spaces
   defined. `outline` lists the definitions of a file without locals,
   imports, fields and variants, and the headings of a document; of a file no
   language indexes it says `not read (language not indexed)`. `outline` lists what the index parsed: a definition inside
-  a part that does not parse can be missing, and a `not read (unparsed)` line gives the lines of such parts (eight at
-  most; a part where only a token is missing is not among them). An indirect user of `impact` has the level of the weakest
-  link between it and what is asked about, `scoped` where one of those is.
+  a part that does not parse can be missing, and a `not read (unparsed)` line gives the lines of such parts (a part
+  where only a token is missing is not among them). The same line names, wherever they stand, the macro calls of a Rust
+  file whose tokens write a declaration, since what they declare is not in the graph. The test is by words, comments and
+  strings apart: it does not expand the macro, errs towards naming, and does not see the items a macro makes without
+  such a word, nor a word and name followed by what no declaration takes (`struct A => B`), nor a bare `union U`, nor a
+  `const` that two comparisons or shifts of one group and statement enclose, which reads as a parameter of generics
+  (`a < b, const N: u8 = c > d`). Lines that overlap or meet on a line are one range. The line names eight ranges at
+  most and counts the rest; where there are more, parts that do not parse are named before calls, and the named ones are
+  in the order of the file. An indirect user of `impact` has the level of the weakest link between it and what is asked
+  about, `scoped` where one of those is.
   In the walk of `impact` a function with no linked user
   is under `no user` only when nothing but the name of a definition names it, in code or in a file of a language nothing
   indexes, and it is no member: a constructor, a `drop` or a method can run without its name on a line. A document
