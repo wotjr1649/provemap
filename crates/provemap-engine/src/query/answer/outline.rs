@@ -1,11 +1,14 @@
 //! `view=outline`: the definitions of one file, in its order, each with the line that declares it.
 
+use super::lex::Lex;
 use super::listing::Row;
 use super::render::UNREAD_SHOWN;
 use super::source::{Files, Warnings};
 use super::text::is_source;
 use super::*;
 use crate::role;
+use regex::Regex;
+use std::sync::LazyLock;
 
 /// Kinds that are parts of a definition or of the file itself, not something a file is read for.
 const PARTS: &str = "'module', 'mod', 'crate', 'config', 'package', 'dependency', 'impl', 'inner_cfg', 'macro_items', \
@@ -70,15 +73,22 @@ pub(super) fn rows(files: &mut Files, path: &str, warnings: &mut Warnings) -> Re
         });
     }
     rows.sort_by_key(|row| row.lines[0]);
-    // a definition in a part that does not parse can be missing from the list, so the answer says where those are
+    // a definition in a part that does not parse, or written in a macro call that stands as an item, can be missing
+    // from the list, so the answer says where those are
     if let Some(doc) = &doc
         && super::lex::grammar(&doc.info.language).is_some()
     {
-        let mut parts: Vec<String> = files
-            .lex(doc)
-            .errors
-            .iter()
-            .map(|&(from, to)| {
+        let lex = files.lex(doc);
+        let mut spans = lex.errors.clone();
+        for (from, to) in item_macro_calls(c, path)? {
+            if declares(doc.text(), lex, from, to) {
+                spans.push((from, to));
+            }
+        }
+        spans.sort_unstable();
+        let mut parts: Vec<String> = spans
+            .into_iter()
+            .map(|(from, to)| {
                 let first = doc.line(from);
                 match doc.line(to.saturating_sub(1).max(from)) {
                     last if last > first => format!("{first}-{last}"),
@@ -106,4 +116,50 @@ pub(super) fn rows(files: &mut Files, path: &str, warnings: &mut Warnings) -> Re
         warnings.unread(path, "language not indexed");
     }
     Ok(rows)
+}
+
+/// Where the macro calls stand that are items of a Rust module, `impl` or trait: what their tokens declare is not in
+/// the graph.
+fn item_macro_calls(c: &Connection, path: &str) -> Result<Vec<(usize, usize)>> {
+    Ok(c.prepare_cached(
+        // a signature marks code past the depth bound, which is no macro call
+        "SELECT item_start, item_end FROM symbols WHERE path = ?1 AND kind = ?2 AND signature IS NULL",
+    )?
+    .query_map(params![path, crate::rust::kind::MACRO_ITEMS], |r| {
+        Ok((places::offset(r.get(0)?), places::offset(r.get(1)?)))
+    })?
+    .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Whether the text from `from` to `to` writes a declaration, its comments and strings apart: one of the words that
+/// declare before a name. A metavariable, a lifetime, `*const` and a const parameter of generics declare nothing.
+fn declares(text: &str, lex: &Lex, from: usize, to: usize) -> bool {
+    static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+        let declaration =
+            r"\b(fn|struct|enum|union|trait|type|const|static|mod)\s+(?:r#)?([^\W\d]\w*)";
+        Regex::new(declaration).unwrap()
+    });
+    let Some(call) = text.get(from..to) else {
+        return false;
+    };
+    let mut code = call.as_bytes().to_vec();
+    for (ranges, filler) in [(&lex.comments, b' '), (&lex.strings, b'"')] {
+        let first = ranges.partition_point(|range| range.0 < from);
+        for &(start, end) in ranges[first..].iter().take_while(|range| range.0 < to) {
+            code[start - from..end.min(to) - from].fill(filler);
+        }
+    }
+    let code = String::from_utf8_lossy(&code);
+    DECLARATION.captures_iter(&code).any(|found| {
+        let (word, name) = (found.get(1).unwrap(), found.get(2).unwrap());
+        let before = &code[..word.start()];
+        let spaced = before.trim_end();
+        let generic = word.as_str() == "const"
+            && spaced.ends_with(['<', ','])
+            && code[name.end()..].trim_start().starts_with(':');
+        !before.ends_with(['$', '\'', '#'])
+            && !spaced.ends_with('*')
+            && !generic
+            && name.as_str() != "_"
+    })
 }

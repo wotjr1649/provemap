@@ -1376,8 +1376,12 @@ SEP      = two or more spaces
   imports, fields and variants, and the headings of a document; of a file no
   language indexes it says `not read (language not indexed)`. `outline` lists what the index parsed: a definition inside
   a part that does not parse can be missing, and a `not read (unparsed)` line gives the lines of such parts (eight at
-  most; a part where only a token is missing is not among them). An indirect user of `impact` has the level of the weakest
-  link between it and what is asked about, `scoped` where one of those is.
+  most; a part where only a token is missing is not among them). The same line gives the lines of each macro call of a
+  Rust file that stands as an item of a module, `impl` or trait and whose tokens write a declaration: `fn`, `struct`,
+  `enum`, `union`, `trait`, `type`, `const`, `static` or `mod` before a name, comments and strings apart (a
+  metavariable, a lifetime, `*const` and a const parameter of generics declare nothing). What such a call declares is not
+  in the graph; a call inside a function body, whose items are local, is not named. An indirect user of `impact` has the
+  level of the weakest link between it and what is asked about, `scoped` where one of those is.
   In the walk of `impact` a function with no linked user
   is under `no user` only when nothing but the name of a definition names it, in code or in a file of a language nothing
   indexes, and it is no member: a constructor, a `drop` or a method can run without its name on a line. A document

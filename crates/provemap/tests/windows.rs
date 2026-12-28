@@ -4441,6 +4441,76 @@ fn explore_says_where_a_file_it_outlines_does_not_parse() {
     }
 }
 
+/// A declaration written among the tokens of a macro call in item position is not in the graph, so it can be missing
+/// from an outline: the answer says which lines those calls are.
+#[test]
+fn explore_says_which_macro_calls_of_an_outlined_file_write_declarations() {
+    let f = Fixture::new();
+    let many: String = (0..10)
+        .map(|i| format!("wrap! {{ fn f{i}() {{}} }}\n"))
+        .collect();
+    f.files(&[
+        (
+            "src/example.rs",
+            "registry! {\n    /// Names seen so far.\n    static SEEN: Cell<u32> = Cell::new(0);\n    fn reset_seen() {}\n}\nthread_local! { static DEPTH: Cell<u8> = const { Cell::new(0) }; }\npub fn begin() {}\n",
+        ),
+        (
+            "src/kinds.rs",
+            "a! { pub struct A; }\nb! { enum B { X } }\nc! { union C { x: u8 } }\nd! { unsafe trait D {} }\ne! { type E = u8; }\nf!(pub(crate) const F: u8 = 1;);\ng! { mod g {} }\n",
+        ),
+        (
+            "src/nested.rs",
+            "mod inner {\n    wrap! { struct Held; }\n}\npub struct S;\nimpl S {\n    wrap! {\n        fn held() {}\n    }\n}\npub trait T {\n    wrap! { const HELD: u8; }\n}\n",
+        ),
+        ("src/many.rs", &many),
+        (
+            "src/both.rs",
+            "wrap! { fn held() {} }\nfn broken( {\n",
+        ),
+        (
+            "src/silent.rs",
+            "log_all!(a, b);\npub fn begin() {\n    registry! { fn local() {} }\n}\nmacro_rules! make {\n    ($name:ident) => {\n        fn $name() {}\n        struct $name;\n    };\n}\nmake!(one);\nsay! {\n    // fn in_comment\n    /* struct InComment; */\n    \"static IN_STRING\"\n    r#\"mod in_raw\"#\n}\ntypes!(&'static str, *const u8, * const T, fn(u8) -> u8, const { 1 }, const _: ());\nbounds!(<const N: usize>, <T, const M: usize>);\n",
+        ),
+    ]);
+    f.run("index");
+    for (path, count, lines) in [
+        ("src/example.rs", "1 definition", "1-5,6"),
+        ("src/kinds.rs", "0 definitions", "1,2,3,4,5,6,7"),
+        ("src/nested.rs", "2 definitions", "2,6-8,11"),
+        ("src/many.rs", "0 definitions", "1,2,3,4,5,6,7,8, 2 more"),
+    ] {
+        for view in ["outline", ""] {
+            let (_, outline) = f.explore(path, view);
+            assert!(outline.lines().any(|l| l == count), "{outline}");
+            let said = format!("not read (unparsed): {path}:{lines}");
+            assert!(outline.lines().any(|l| l == said), "{said}\n{outline}");
+        }
+    }
+    // beside a part that does not parse, one line names both
+    let (_, outline) = f.explore("src/both.rs", "outline");
+    let said: Vec<_> = outline
+        .lines()
+        .filter(|l| l.starts_with("not read"))
+        .collect();
+    assert_eq!(said.len(), 1, "{outline}");
+    assert!(
+        said[0].starts_with("not read (unparsed): src/both.rs:1,"),
+        "{outline}"
+    );
+    let (_, outline) = f.explore("src/silent.rs", "outline");
+    assert!(!outline.contains("not read"), "{outline}");
+    // the lines the graph has are not those of a file that changed
+    f.files(&[("src/example.rs", "// moved\nregistry! { fn moved() {} }\n")]);
+    let (_, outline) = f.explore("src/example.rs", "outline");
+    assert!(
+        outline
+            .lines()
+            .any(|l| l == "changed since indexed: src/example.rs"),
+        "{outline}"
+    );
+    assert!(!outline.contains("unparsed"), "{outline}");
+}
+
 #[test]
 fn explore_keeps_every_answer_within_its_budget() {
     let f = Fixture::new();
