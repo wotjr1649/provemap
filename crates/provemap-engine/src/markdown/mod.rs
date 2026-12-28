@@ -2,7 +2,9 @@
 mod extract;
 mod resolve;
 
-use crate::index::{Dispatch, Extracted, Extraction, ExtractionError, Extractor, Foreign, SiteRow};
+use crate::index::{
+    Dispatch, Extracted, Extraction, ExtractionError, Extractor, Foreign, Pass, SiteRow,
+};
 use crate::model::{Edge, Reason, SiteKey, Span};
 use crate::store::{self, StoreError};
 use rusqlite::Connection;
@@ -60,6 +62,7 @@ impl Extractor for Markdown {
         c: &Connection,
         s: &SiteRow,
         _: Option<&Foreign>,
+        _: &mut Pass,
     ) -> store::Result<Option<Edge>> {
         resolve::resolve(c, s)
     }

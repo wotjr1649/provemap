@@ -158,6 +158,13 @@ pub struct Extracted {
     pub test_spans: Vec<Span>,
 }
 
+/// What resolvers keep from one site to the next. The indexer makes one for the resolve loop of an update and drops it
+/// when that loop ends: the loop writes nothing a resolver reads, and no later state of the graph meets what was kept.
+#[derive(Default)]
+pub struct Pass {
+    pub(crate) rust_files: crate::rust::resolve::FileContexts,
+}
+
 /// A language's extractor and resolver. [Extractor::extract] runs on worker threads (architecture §10).
 pub trait Extractor: Sync {
     /// The partition this extractor owns: the language id its `files`, `symbols` and `sites` rows carry (architecture §5).
@@ -215,6 +222,7 @@ pub trait Extractor: Sync {
         conn: &Connection,
         site: &SiteRow,
         foreign: Option<&Foreign>,
+        _pass: &mut Pass,
     ) -> store::Result<Option<Edge>> {
         match foreign {
             Some(other) => self.resolve_in(conn, site, other),
@@ -439,7 +447,7 @@ impl Extractor for Dispatch {
         }
     }
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
-        self.resolve_site(conn, site, None)?
+        self.resolve_site(conn, site, None, &mut Pass::default())?
             .ok_or_else(|| StoreError::Invalid("inactive site has no edge".into()))
     }
     fn resolve_site(
@@ -447,6 +455,7 @@ impl Extractor for Dispatch {
         conn: &Connection,
         site: &SiteRow,
         _: Option<&Foreign>,
+        pass: &mut Pass,
     ) -> store::Result<Option<Edge>> {
         match self
             .members
@@ -454,7 +463,7 @@ impl Extractor for Dispatch {
             .zip(&self.foreign)
             .find(|(m, _)| m.language(&site.key.path).is_some())
         {
-            Some((m, foreign)) => m.resolve_site(conn, site, Some(foreign)),
+            Some((m, foreign)) => m.resolve_site(conn, site, Some(foreign), pass),
             None => Err(StoreError::Invalid(format!(
                 "no partition owns the file of the site in {}",
                 site.key.path
@@ -2082,6 +2091,7 @@ impl<E: Extractor> Indexer<E> {
         }
         let proof_pending = !new.failed_inputs.is_empty() || new.rehash_owed.is_some();
         let mut edges = Vec::with_capacity(sites.len());
+        let mut pass = Pass::default();
         for site in sites.values() {
             let partition = owner(&site.key.path).unwrap_or("").to_string();
             *report.resolved_by_partition.entry(partition).or_default() += 1;
@@ -2103,7 +2113,10 @@ impl<E: Extractor> Indexer<E> {
                     targets: vec![],
                 }
             } else {
-                match self.extractor.resolve_site(tx.conn(), site, None)? {
+                match self
+                    .extractor
+                    .resolve_site(tx.conn(), site, None, &mut pass)?
+                {
                     Some(edge) => edge,
                     None => {
                         tx.silence(&site.key)?;
@@ -2113,6 +2126,7 @@ impl<E: Extractor> Indexer<E> {
             };
             edges.push(edge);
         }
+        drop(pass);
         for edge in &edges {
             // S5-4: a tier-0 or tier-1 language never stores `resolved`; the update fails and rolls back, nothing is downgraded
             if edge.status == Status::Resolved

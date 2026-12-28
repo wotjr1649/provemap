@@ -11,7 +11,7 @@ mod invalidate;
 pub(crate) mod resolve;
 
 use crate::index::{
-    Extracted, Extraction, ExtractionError, Extractor, Reach, SiteRow, SymbolChange,
+    Extracted, Extraction, ExtractionError, Extractor, Foreign, Pass, Reach, SiteRow, SymbolChange,
 };
 use crate::model::Edge;
 use crate::store;
@@ -62,6 +62,16 @@ impl Extractor for Rust {
 
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
         resolve::resolve(conn, site)
+    }
+
+    fn resolve_site(
+        &self,
+        conn: &Connection,
+        site: &SiteRow,
+        _: Option<&Foreign>,
+        pass: &mut Pass,
+    ) -> store::Result<Option<Edge>> {
+        resolve::resolve_in_pass(conn, site, &mut pass.rust_files).map(Some)
     }
 
     fn importers(
