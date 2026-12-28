@@ -423,7 +423,7 @@ pub(super) fn nothing(
     }
     let name = query.trim();
     let name = name.strip_suffix("()").unwrap_or(name);
-    let (mut held, mut data) = (false, vec![]);
+    let (mut held, mut data, mut declared) = (false, vec![], None);
     if !name.is_empty() {
         let mut found = Places {
             warnings: std::mem::take(warnings),
@@ -432,6 +432,8 @@ pub(super) fn nothing(
         let docs = text::load(files, &mut found)?;
         data = std::mem::take(&mut found.unread_data);
         *warnings = found.warnings;
+        // no lines are listed, so more places are named
+        declared = super::free::by_macro(files, &docs, name, render::UNREAD_SHOWN, warnings);
         for doc in docs {
             if text::occurrences(doc.text(), name).next().is_some() {
                 held = true;
@@ -460,10 +462,18 @@ pub(super) fn nothing(
             render::path_token(folder)
         ));
     }
-    Ok(if held {
-        format!("no definition of {}; try rg\n", render::name_token(name))
-    } else {
-        format!("nothing matches {}; try rg\n", render::query_token(query))
+    Ok(match declared {
+        // a macro call writes the declaration, so only the index is spoken for
+        Some(at) if held => format!(
+            "no definition of {} is indexed; a macro may define it: {at}; try rg\n",
+            render::name_token(name)
+        ),
+        Some(at) => format!(
+            "nothing matches {} in the index; a macro may define it: {at}; try rg\n",
+            render::query_token(query)
+        ),
+        None if held => format!("no definition of {}; try rg\n", render::name_token(name)),
+        None => format!("nothing matches {}; try rg\n", render::query_token(query)),
     })
 }
 

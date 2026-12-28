@@ -85,7 +85,7 @@ pub(super) fn rows(files: &mut Files, path: &str, warnings: &mut Warnings) -> Re
             (doc.line(from), doc.line(to.saturating_sub(1).max(from)))
         };
         let calls = lex.calls.iter();
-        let calls = calls.filter(|&&(from, to)| declares(doc.text(), lex, from, to));
+        let calls = calls.filter(|&&(from, to)| declares(doc.text(), lex, from, to, |_, _| true));
         // the first and last line of each part, and whether something in it does not parse
         let mut spans: Vec<_> = (lex.errors.iter().map(|span| (lines(span), true)))
             .chain(calls.map(|span| (lines(span), false)))
@@ -131,15 +131,34 @@ pub(super) fn rows(files: &mut Files, path: &str, warnings: &mut Warnings) -> Re
     Ok(rows)
 }
 
+/// The words that declare.
+const WORDS: &str = "fn|struct|enum|union|trait|type|const|static|mod";
+/// What may stand between such a word and its name.
+const BEFORE_NAME: &str = r"(?:(?:ref|mut)\s+)*(?:r#)?";
+
+/// What a text holds where [declares] can give `name` for it, a comment between the word and the name apart: a test of
+/// the text as it is, before it is parsed.
+pub(super) fn writing(name: &str) -> Regex {
+    let name = regex::escape(name);
+    // an escaped name of a query always compiles
+    Regex::new(&format!(r"\b(?:{WORDS})\s+{BEFORE_NAME}{name}\b")).unwrap()
+}
+
 /// Whether the text from `from` to `to` writes a declaration, its comments and strings apart: a word that declares,
 /// a name, and after it what the word's form takes, or nothing more of the call, the group or the argument. A
 /// metavariable, a lifetime, a `*const` or `&raw const` pointer and a const parameter of generics declare nothing.
-fn declares(text: &str, lex: &Lex, from: usize, to: usize) -> bool {
-    static WORD: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\b(fn|struct|enum|union|trait|type|const|static|mod)\s+").unwrap()
-    });
+/// `wanted` is given each declaration, by where its name starts and the name without `r#`, until it takes one.
+pub(super) fn declares(
+    text: &str,
+    lex: &Lex,
+    from: usize,
+    to: usize,
+    mut wanted: impl FnMut(usize, &str) -> bool,
+) -> bool {
+    static WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!(r"\b({WORDS})\s+")).unwrap());
     static NAME: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(?:(?:ref|mut)\s+)*(?:r#)?([^\W\d]\w*)\s*").unwrap());
+        LazyLock::new(|| Regex::new(&format!(r"^{BEFORE_NAME}([^\W\d]\w*)\s*")).unwrap());
     let Some(call) = text.get(from..to) else {
         return false;
     };
@@ -185,6 +204,10 @@ fn declares(text: &str, lex: &Lex, from: usize, to: usize) -> bool {
             && !before.ends_with(['$', '\'', '#'])
             && !pointer
             && !(word == "const" && parameters.contains(&matched.start()))
+            && wanted(
+                from + matched.end() + named.get(1).map_or(0, |name| name.start()),
+                &named[1],
+            )
     })
 }
 

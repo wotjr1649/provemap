@@ -1,14 +1,16 @@
 //! The answers without a view (spec 0003, "Without `view`" and "A name without a definition"): a definition with its
 //! body, documents and users, and a name no definition has, from the text.
 
+use super::outline::{declares, writing};
 use super::places::{Places, Use, edges_to, indirect, level_of, owner, rank};
-use super::source::{Files, Warnings};
+use super::source::{Doc, Files, Warnings};
 use super::subject::{self, Def, Subject};
 use super::text::{classify, is_source, load, load_of, occurrences, warn_of_data};
 use super::views::{self, Named};
 use super::*;
 use crate::role;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 /// Definitions listed as starting with a name before the rest is only counted.
 const PREFIXED: usize = 10;
@@ -638,13 +640,27 @@ pub(super) fn text(
             *head = format!("lines that name {}:", render::path_token(path))
         }
         (None, Some(head)) => {
+            // the lines are listed below, so the head takes no more of their room than one place
+            let declared = by_macro(files, &docs, name, 1, &mut found.warnings);
             // beside a file that changed, only of the index is it known
-            let indexed = if unindexed || found.warnings.behind() {
-                "indexed "
-            } else {
-                ""
-            };
-            *head = format!("no {indexed}definition of {shown}; {head}");
+            let indexed = unindexed || found.warnings.behind();
+            match declared {
+                None => {
+                    let indexed = if indexed { "indexed " } else { "" };
+                    *head = format!("no {indexed}definition of {shown}; {head}");
+                }
+                // a macro call writes the declaration, so it is not said that there is none
+                Some(at) => {
+                    let what = if indexed {
+                        format!("no indexed definition of {shown}")
+                    } else {
+                        format!("no definition of {shown} is indexed")
+                    };
+                    let section =
+                        std::mem::replace(head, format!("{what}; a macro may define it: {at}"));
+                    lines.insert(1, section);
+                }
+            }
         }
         (_, None) => {}
     }
@@ -664,6 +680,84 @@ pub(super) fn text(
         text: render::fit(&head, &found, None, budget),
         outcome: Outcome::Answered,
     }))
+}
+
+/// The lines of Rust where the tokens of a macro call write a declaration of the name that `query` asks for, as an
+/// answer names them, `most` of them, the rest counted: the graph does not have what such a call declares, so this
+/// proves no definition. None where no call writes one.
+pub(super) fn by_macro(
+    files: &Files,
+    docs: &[Arc<Doc>],
+    query: &str,
+    most: usize,
+    warnings: &mut Warnings,
+) -> Option<String> {
+    let (file, name) = match file_form(query) {
+        Some((file, name)) => (Some(fold_case(&file.replace('\\', "/"))), name),
+        None => (None, query),
+    };
+    let mut parts = name
+        .rsplit(['.', ':'])
+        .filter(|part| !part.is_empty())
+        .map(|part| part.strip_prefix("r#").unwrap_or(part));
+    let name = parts.next()?;
+    // the type or module a longer name puts it in: a file whose text and path do not name that holds no part of it
+    let owner = parts
+        .next()
+        .filter(|&owner| !matches!(owner, "crate" | "self" | "super" | "Self"));
+    let writing = writing(name);
+    let mut found: Vec<(u8, &Doc, BTreeSet<usize>)> = vec![];
+    for doc in docs {
+        let asked = file.as_ref().is_none_or(|file| {
+            let path = fold_case(&doc.path);
+            path == *file || path.ends_with(&format!("/{file}"))
+        });
+        let owned = owner.is_none_or(|owner| {
+            occurrences(doc.text(), owner).next().is_some()
+                || doc.path.split(['/', '.']).any(|part| part == owner)
+        });
+        // the text is looked through before it is parsed
+        if doc.info.language != "rust"
+            || doc.info.role == role::DATA
+            || !asked
+            || !owned
+            || !writing.is_match(doc.text())
+        {
+            continue;
+        }
+        let lex = files.lex(doc);
+        let mut lines = BTreeSet::new();
+        for &(from, to) in &lex.calls {
+            declares(doc.text(), lex, from, to, |at, declared| {
+                if declared == name {
+                    lines.insert(doc.line(at));
+                }
+                false
+            });
+        }
+        if !lines.is_empty() {
+            found.push((rank(&doc.info.role), doc, lines));
+        }
+    }
+    found.sort_by(|a, b| (a.0, &a.1.path).cmp(&(b.0, &b.1.path)));
+    let all: usize = found.iter().map(|f| f.2.len()).sum();
+    let (mut left, mut parts) = (most, vec![]);
+    for (_, doc, lines) in found {
+        // the lines are those of the file as it is now
+        if doc.changed {
+            warnings.changed(&doc.path);
+        }
+        let lines: Vec<usize> = lines.into_iter().take(left).collect();
+        left -= lines.len();
+        if !lines.is_empty() {
+            let path = render::path_token(&doc.path);
+            parts.push(format!("{path}:{}", render::numbers(&lines)));
+        }
+    }
+    if all > most {
+        parts.push(format!("{} more", all - most));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 fn offset_of(n: usize) -> i64 {

@@ -1231,6 +1231,8 @@ lists    = N (" definitions match " | " definition matches ") words "; the first
          | "no definition of " name "; definitions that start with it:"
          | "also starting with it:"                                   (definitions follow as subject lines)
          | "no definition of " name "; lines that contain it:" | "lines that contain it:"      (files and rows follow)
+         | ("no definition of " name " is indexed" | "no indexed definition of " name)
+           "; a macro may define it: " places                         (the head of the section is on the next line)
          | "lines that name " path ":"                                  (files and rows follow)
          | "no indexed definition of " name "; " ...                  (a line is in a file that is not indexed)
          | "links to " target ":"                                       (files and rows follow)
@@ -1238,6 +1240,8 @@ lists    = N (" definitions match " | " definition matches ") words "; the first
 empty    = "no linked path from " name " to " name | "no drift in " path
          | "not answered for " path {", " path} [", " N " more"]       (alone or under the rows)
          | "no definition of " name "; try rg"
+         | ("no definition of " name " is indexed" | "nothing matches " query " in the index")
+           "; a macro may define it: " places "; try rg"
          | "no line names " path [", and no indexed link leads to it"] "; try rg"
                                                                       (without the middle, `not answered for` follows)
          | "not indexed (" why "): " path                               (also above the lines that name the path)
@@ -1245,6 +1249,7 @@ empty    = "no linked path from " name " to " name | "no drift in " path
          | path " is a " ("file" | "folder" | "heading") "; " what takes it
          | name " is a definition in " path "; view=" view " takes a file"
          | "view=path takes A -> B, two definitions"
+places   = path ":" N {"," N} {", " path ":" N {"," N}} [", " N " more"]   (one where the lines are listed below, else 8 at most)
 routes   = "route " I " of " N ", " H " hop" ["s"] ":" [" " name "  " path [":" N]]  then files and rows
                                                      (the goal is written where H is 0, and no rows follow it)
          | N " open end" ["s"] ", nearest first:"  then open rows
@@ -1437,8 +1442,13 @@ SEP      = two or more spaces
   says that `view=users` lists the lines that are not linked, and `not answered for PATH` where the links of a changed
   file were not read. A name no definition has (one token that is no path and holds a letter, a digit, `_`, `-` or `.`)
   is answered from the lines that contain it, after the definitions that start with it, and `users` and `impact` answer it
-  the same way. Without a view, a token with no capital letter, digit, `_`, `-` or `.` is first matched by words, as
-  below, and gets this answer where no name, heading or file name holds its words. Such a word that a folder bears gets
+  the same way. Where the tokens of a Rust macro call write a declaration of that name (of a longer name the last part,
+  in a file that names the part before it), by the test of `outline`, an answer does not say that there is no
+  definition: it names those lines, one where it lists the lines below and eight at most elsewhere, which prove none.
+  The owner is matched as a word anywhere in the file, comments and strings included, so the line may be another owner's.
+  An enum variant written in such a call, a call in a part that does not parse, and a name that a comment parts from its
+  declaring word still get the old text. Without a view, a token with no capital letter,
+  digit, `_`, `-` or `.` is first matched by words, as below, and gets this answer where no name, heading or file name holds its words. Such a word that a folder bears gets
   it only where a line holds the word itself; a name that merely starts with it leaves the answer that it is a folder.
   `nothing matches` is said only where neither the graph, the text nor the disk has what is asked. A data file that
   could not be read (past the size cap, unreadable, a link, a cloud placeholder, or in an encoding that cannot be read)

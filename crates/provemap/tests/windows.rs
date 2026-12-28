@@ -4579,6 +4579,137 @@ fn explore_says_which_macro_calls_of_an_outlined_file_write_declarations() {
     assert!(!outline.contains("unparsed"), "{outline}");
 }
 
+/// A name that only a macro call declares is not in the graph: what answers it does not say that the source has no
+/// definition of it, and says which line may define it.
+#[test]
+fn explore_says_which_macro_call_may_define_a_name() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "src/lib.rs",
+            "thread_local! {\n    static SEEN: u8 = 0;\n}\npub fn begin() { SEEN.with(|s| *s); }\n",
+        ),
+        (
+            "src/own.rs",
+            "pub struct Owner;\nimpl Owner {\n    wrap! { pub fn held() {} }\n}\npub fn call() { Owner::held(); }\n",
+        ),
+        // what may stand between the word and the name
+        (
+            "src/forms.rs",
+            "lazy! { static ref LAZY: u8 = 0; }\nwrap! { fn r#match() {} }\n",
+        ),
+        // the name only stands in a call that declares something else
+        ("src/other.rs", "wrap! { struct Holder { f: Only } }\nlog!(Only, fn other);\n"),
+    ]);
+    f.run("index");
+    for (name, at) in [
+        ("SEEN", "src/lib.rs:2"),
+        ("held", "src/own.rs:3"),
+        ("Owner::held", "src/own.rs:3"),
+    ] {
+        for view in ["", "users", "impact"] {
+            let (code, answer) = f.explore(name, view);
+            let said = format!(
+                "\nno definition of {name} is indexed; a macro may define it: {at}\nlines that contain it:\n"
+            );
+            assert_eq!(code, 0, "{answer}");
+            assert!(answer.contains(&said), "{said}\n{answer}");
+        }
+        let (code, uses) = f.explore(name, "uses");
+        let said =
+            format!("\nno definition of {name} is indexed; a macro may define it: {at}; try rg\n");
+        assert_eq!(code, 4, "{uses}");
+        assert!(uses.ends_with(&said), "{said}\n{uses}");
+    }
+    for (name, at) in [("LAZY", "src/forms.rs:1"), ("match", "src/forms.rs:2")] {
+        let (_, uses) = f.explore(name, "uses");
+        let said = format!("a macro may define it: {at}; try rg\n");
+        assert!(uses.ends_with(&said), "{said}\n{uses}");
+    }
+    let (code, path) = f.explore("begin -> SEEN", "path");
+    let said = "\nno definition of SEEN is indexed; a macro may define it: src/lib.rs:2; try rg\n";
+    assert_eq!(code, 4, "{path}");
+    assert!(path.ends_with(said), "{path}");
+    // `file:name` is asked of that file only, and no line need hold it as written
+    for view in ["users", "uses", "impact"] {
+        let (code, answer) = f.explore("src/lib.rs:SEEN", view);
+        let said = "\nnothing matches src/lib.rs:SEEN in the index; a macro may define it: src/lib.rs:2; try rg\n";
+        assert_eq!(code, 4, "{answer}");
+        assert!(answer.ends_with(said), "{answer}");
+    }
+    // another file, another owner, and a name that a call only holds are as they were
+    for (query, said) in [
+        (
+            "src/own.rs:SEEN",
+            "\nnothing matches src/own.rs:SEEN; try rg\n",
+        ),
+        (
+            "Elsewhere::held",
+            "\nnothing matches Elsewhere::held; try rg\n",
+        ),
+        ("Only", "\nno definition of Only; try rg\n"),
+    ] {
+        let (_, uses) = f.explore(query, "uses");
+        assert!(uses.ends_with(said), "{said}\n{uses}");
+    }
+    let (_, only) = f.explore("Only", "users");
+    assert!(
+        only.contains("\nno definition of Only; lines that contain it:\n"),
+        "{only}"
+    );
+    // of a file the index does not have, only the index is spoken for
+    f.files(&[("src/new.rs", "// new\nwrap! { fn fresh() {} }\n")]);
+    let (_, fresh) = f.explore("fresh", "");
+    let said = "\nno indexed definition of fresh; a macro may define it: src/new.rs:2\nlines that contain it:\n";
+    assert!(fresh.contains(said), "{fresh}");
+    let (_, fresh) = f.explore("fresh", "uses");
+    let said = "\nno definition of fresh is indexed; a macro may define it: src/new.rs:2; try rg\n\
+                NOT complete, the index is behind the files\n";
+    assert!(fresh.contains(said), "{fresh}");
+}
+
+/// Where an answer lists the lines, the heading names one place and counts the rest, so that it takes no row from an
+/// answer near its budget; an answer without rows names eight.
+#[test]
+fn explore_names_one_macro_place_above_the_lines_it_lists() {
+    let dir = format!("src/{}/{}", "a".repeat(40), "b".repeat(40));
+    let uses: String = (0..6)
+        .map(|i| format!("pub fn u{i}() {{ Big(); }}\n"))
+        .collect();
+    // `do` declares nothing: the answer of that tree is the one without the heading's places
+    let tree = |word: &str| {
+        let f = Fixture::new();
+        for i in 0..10 {
+            let text = format!("// x\nwrap! {{ {word} Big() {{}} }}\n{uses}");
+            f.files(&[(&format!("{dir}/m{i}.rs"), &text)]);
+        }
+        f.run("index");
+        f
+    };
+    let (declared, plain) = (tree("fn"), tree("do"));
+    let rows = |answer: &str| {
+        // on the heading's line, or under it
+        let (_, rows) = answer.split_once("lines that contain it:\n").unwrap();
+        rows.to_owned()
+    };
+    let (_, before) = plain.explore("Big", "users");
+    // near the budget, with every line listed
+    assert!(before.len() > 3200 && !before.contains("cut: "), "{before}");
+    let (_, answer) = declared.explore("Big", "users");
+    let said = format!(
+        "\nno definition of Big is indexed; a macro may define it: {dir}/m0.rs:2, 9 more\n"
+    );
+    assert!(answer.contains(&said), "{said}\n{answer}");
+    assert_eq!(rows(&answer), rows(&before).replace("do Big", "fn Big"));
+    let (_, uses) = declared.explore("Big", "uses");
+    let places: Vec<String> = (0..8).map(|i| format!("{dir}/m{i}.rs:2")).collect();
+    let said = format!(
+        "a macro may define it: {}, 2 more; try rg\n",
+        places.join(", ")
+    );
+    assert!(uses.ends_with(&said), "{said}\n{uses}");
+}
+
 #[test]
 fn explore_keeps_every_answer_within_its_budget() {
     let f = Fixture::new();
