@@ -1,7 +1,7 @@
 //! The answers without a view (spec 0003, "Without `view`" and "A name without a definition"): a definition with its
 //! body, documents and users, and a name no definition has, from the text.
 
-use super::outline::declares;
+use super::outline::{declares, writing};
 use super::places::{Places, Use, edges_to, indirect, level_of, owner, rank};
 use super::source::{Doc, Files, Warnings};
 use super::subject::{self, Def, Subject};
@@ -640,7 +640,8 @@ pub(super) fn text(
             *head = format!("lines that name {}:", render::path_token(path))
         }
         (None, Some(head)) => {
-            let declared = by_macro(files, &docs, name, &mut found.warnings);
+            // the lines are listed below, so the head takes no more of their room than one place
+            let declared = by_macro(files, &docs, name, 1, &mut found.warnings);
             // beside a file that changed, only of the index is it known
             let indexed = unindexed || found.warnings.behind();
             match declared {
@@ -682,12 +683,13 @@ pub(super) fn text(
 }
 
 /// The lines of Rust where the tokens of a macro call write a declaration of the name that `query` asks for, as an
-/// answer names them: the graph does not have what such a call declares, so this proves no definition. None where no
-/// call writes one.
+/// answer names them, `most` of them, the rest counted: the graph does not have what such a call declares, so this
+/// proves no definition. None where no call writes one.
 pub(super) fn by_macro(
     files: &Files,
     docs: &[Arc<Doc>],
     query: &str,
+    most: usize,
     warnings: &mut Warnings,
 ) -> Option<String> {
     let (file, name) = match file_form(query) {
@@ -703,6 +705,7 @@ pub(super) fn by_macro(
     let owner = parts
         .next()
         .filter(|&owner| !matches!(owner, "crate" | "self" | "super" | "Self"));
+    let writing = writing(name);
     let mut found: Vec<(u8, &Doc, BTreeSet<usize>)> = vec![];
     for doc in docs {
         let asked = file.as_ref().is_none_or(|file| {
@@ -718,7 +721,7 @@ pub(super) fn by_macro(
             || doc.info.role == role::DATA
             || !asked
             || !owned
-            || occurrences(doc.text(), name).next().is_none()
+            || !writing.is_match(doc.text())
         {
             continue;
         }
@@ -738,7 +741,7 @@ pub(super) fn by_macro(
     }
     found.sort_by(|a, b| (a.0, &a.1.path).cmp(&(b.0, &b.1.path)));
     let all: usize = found.iter().map(|f| f.2.len()).sum();
-    let (mut left, mut parts) = (render::UNREAD_SHOWN, vec![]);
+    let (mut left, mut parts) = (most, vec![]);
     for (_, doc, lines) in found {
         // the lines are those of the file as it is now
         if doc.changed {
@@ -751,8 +754,8 @@ pub(super) fn by_macro(
             parts.push(format!("{path}:{}", render::numbers(&lines)));
         }
     }
-    if all > render::UNREAD_SHOWN {
-        parts.push(format!("{} more", all - render::UNREAD_SHOWN));
+    if all > most {
+        parts.push(format!("{} more", all - most));
     }
     (!parts.is_empty()).then(|| parts.join(", "))
 }

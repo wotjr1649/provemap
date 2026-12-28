@@ -432,7 +432,8 @@ pub(super) fn nothing(
         let docs = text::load(files, &mut found)?;
         data = std::mem::take(&mut found.unread_data);
         *warnings = found.warnings;
-        declared = super::free::by_macro(files, &docs, name, warnings);
+        // no lines are listed, so more places are named
+        declared = super::free::by_macro(files, &docs, name, render::UNREAD_SHOWN, warnings);
         for doc in docs {
             if text::occurrences(doc.text(), name).next().is_some() {
                 held = true;

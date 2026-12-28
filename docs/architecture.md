@@ -1249,7 +1249,7 @@ empty    = "no linked path from " name " to " name | "no drift in " path
          | path " is a " ("file" | "folder" | "heading") "; " what takes it
          | name " is a definition in " path "; view=" view " takes a file"
          | "view=path takes A -> B, two definitions"
-places   = path ":" N {"," N} {", " path ":" N {"," N}} [", " N " more"]
+places   = path ":" N {"," N} {", " path ":" N {"," N}} [", " N " more"]   (one where the lines are listed below, else 8 at most)
 routes   = "route " I " of " N ", " H " hop" ["s"] ":" [" " name "  " path [":" N]]  then files and rows
                                                      (the goal is written where H is 0, and no rows follow it)
          | N " open end" ["s"] ", nearest first:"  then open rows
@@ -1444,7 +1444,10 @@ SEP      = two or more spaces
   is answered from the lines that contain it, after the definitions that start with it, and `users` and `impact` answer it
   the same way. Where the tokens of a Rust macro call write a declaration of that name (of a longer name the last part,
   in a file that names the part before it), by the test of `outline`, an answer does not say that there is no
-  definition: it names those lines, eight at most, which prove none. Without a view, a token with no capital letter,
+  definition: it names those lines, one where it lists the lines below and eight at most elsewhere, which prove none.
+  The owner is matched as a word anywhere in the file, comments and strings included, so the line may be another owner's.
+  An enum variant written in such a call, a call in a part that does not parse, and a name that a comment parts from its
+  declaring word still get the old text. Without a view, a token with no capital letter,
   digit, `_`, `-` or `.` is first matched by words, as below, and gets this answer where no name, heading or file name holds its words. Such a word that a folder bears gets
   it only where a line holds the word itself; a name that merely starts with it leaves the answer that it is a folder.
   `nothing matches` is said only where neither the graph, the text nor the disk has what is asked. A data file that
