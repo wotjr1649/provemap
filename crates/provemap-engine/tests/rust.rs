@@ -3133,3 +3133,103 @@ fn a_cfg_removed_from_a_mod_line_reaches_the_file() {
         &[(&[("src/lib.rs", PLAIN_MOD)], &[("src/a.rs", 7)])],
     );
 }
+
+/// A wrapper of the Rust extractor that overrides one public way of asking for an edge is asked by the indexer for every
+/// site, alone and as a member of a `Dispatch`: what the indexer keeps for a resolve pass does not go round it.
+mod wrappers {
+    use super::common::{indexer_with, put, tmp};
+    use provemap_engine::index::{
+        Dispatch, Extracted, Extraction, ExtractionError, Extractor, Foreign, SiteRow,
+    };
+    use provemap_engine::model::Edge;
+    use provemap_engine::rust::Rust;
+    use provemap_engine::store;
+    use rusqlite::Connection;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    macro_rules! as_rust {
+        () => {
+            fn name(&self) -> &'static str {
+                Rust.name()
+            }
+            fn language(&self, path: &str) -> Option<&'static str> {
+                Rust.language(path)
+            }
+            fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
+                Rust.extract(language, path, text)
+            }
+            fn extract_all(
+                &self,
+                language: &str,
+                path: &str,
+                text: &str,
+            ) -> Result<Extracted, ExtractionError> {
+                Rust.extract_all(language, path, text)
+            }
+        };
+    }
+
+    struct AskedBySite(Arc<AtomicUsize>);
+
+    impl Extractor for AskedBySite {
+        as_rust!();
+        fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+            Rust.resolve(conn, site)
+        }
+        fn resolve_site(
+            &self,
+            conn: &Connection,
+            site: &SiteRow,
+            foreign: Option<&Foreign>,
+        ) -> store::Result<Option<Edge>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Rust.resolve_site(conn, site, foreign)
+        }
+    }
+
+    struct AskedByResolve(Arc<AtomicUsize>);
+
+    impl Extractor for AskedByResolve {
+        as_rust!();
+        fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Rust.resolve(conn, site)
+        }
+    }
+
+    fn asked_for_every_site<E: Extractor>(name: &str, extractor: E, asked: &AtomicUsize) {
+        let base = tmp(name);
+        let (root, data) = (base.join("root"), base.join("data"));
+        put(&root, "src/lib.rs", "mod a;\npub fn f() {}\n");
+        put(
+            &root,
+            "src/a.rs",
+            "use crate::f;\npub fn g() { f(); f(); }\n",
+        );
+        let sites = indexer_with(&root, &data, extractor)
+            .sweep()
+            .unwrap()
+            .resolved;
+        assert!(sites > 0);
+        assert_eq!(asked.load(Ordering::Relaxed), sites, "{name}");
+    }
+
+    #[test]
+    fn a_wrapper_that_overrides_resolve_site_is_asked_for_every_site() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        asked_for_every_site("wrap_site", AskedBySite(asked.clone()), &asked);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let member = Dispatch::new(vec![Box::new(AskedBySite(asked.clone()))]);
+        asked_for_every_site("wrap_site_member", member, &asked);
+    }
+
+    #[test]
+    fn a_wrapper_that_overrides_resolve_is_asked_for_every_site() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        asked_for_every_site("wrap_resolve", AskedByResolve(asked.clone()), &asked);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let member = Dispatch::new(vec![Box::new(AskedByResolve(asked.clone()))]);
+        asked_for_every_site("wrap_resolve_member", member, &asked);
+    }
+}

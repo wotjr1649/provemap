@@ -540,9 +540,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     leading-`::` paths are resolved under both the 2015 and 2018 rules and are `resolved` only when the two agree. Crate
     roots are `src/lib.rs`, `src/main.rs`, `src/bin/*` and the files of `tests`, `examples` and `benches`; module
     paths follow the file layout and `mod` declarations, and a file module's `mod` symbol records the files it may
-    load. A file that no crate root reaches yields no `resolved` edge. A file's context (its crate root, edition and
-    whether a `mod` line above it is under a `cfg`) is computed once in the resolve loop of an update, which writes
-    nothing it is read from, and is dropped with that loop (`index::Pass`).
+    load. A file that no crate root reaches yields no `resolved` edge. For the Rust sites that go through the
+    pass of the indexer's resolve loop (`index::Pass`), a file's context (its crate root, edition and whether a `mod`
+    line above it is under a `cfg`) is computed once in that loop, which writes nothing it is read from, and is dropped
+    with it; Markdown's lookups of Rust paths compute it per lookup.
   - Use declarations are `use` symbols (name: the bound name; signature: the target path as written) and `use_glob`
     symbols (`*`; signature: the module path); resolution follows them inside the transaction, with cycle and work
     bounds. `use a::b::{self}` and `extern crate x` bind the type namespace only, and so does `use ::x` from edition

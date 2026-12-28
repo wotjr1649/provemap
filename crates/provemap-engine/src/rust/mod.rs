@@ -64,7 +64,7 @@ impl Extractor for Rust {
         resolve::resolve(conn, site)
     }
 
-    fn resolve_site(
+    fn resolve_site_in_pass(
         &self,
         conn: &Connection,
         site: &SiteRow,
