@@ -1214,8 +1214,8 @@ fn a_javascript_value_binding_is_no_call_and_no_construction_target() {
     );
 }
 
-/// A value that is a function in any form of syntax makes its binding one function, a call target, which names what lies
-/// inside it; a value that only holds or runs a function does not.
+/// A value that is a function in any form of syntax makes its binding one function, a call target; a value that only holds
+/// or runs a function does not.
 #[test]
 fn a_binding_of_a_function_in_any_form_is_one_function_and_a_call_target() {
     let text = concat!(
@@ -1239,7 +1239,7 @@ fn a_binding_of_a_function_in_any_form_is_one_function_and_a_call_target() {
             "function|wrapped",
             "function|twice",
             "function|gen",
-            "function|gen.inner",
+            "function|inner",
             "function|later",
             "function|waits",
             "constant|value",
@@ -1263,10 +1263,10 @@ fn a_binding_of_a_function_in_any_form_is_one_function_and_a_call_target() {
     assert_eq!(e.len(), 6, "{e:?}");
 }
 
-/// A declarator that the pinned patterns do not name, and that is no definition either, names nothing: what lies in it
-/// keeps the name it has without the binding.
+/// A binding of a generator expression or of a function in parentheses is no scope, at file level and elsewhere: what lies
+/// in it keeps the name it has without the binding. The bare forms of the pinned patterns name it.
 #[test]
-fn a_binding_that_is_no_definition_names_nothing_inside_it() {
+fn a_binding_in_a_form_the_pinned_patterns_do_not_name_is_no_scope() {
     let (syms, _) = extract(
         "a.js",
         concat!(
@@ -1277,8 +1277,9 @@ fn a_binding_that_is_no_definition_names_nothing_inside_it() {
             "}\n",
             "{ const blocked = (() => { function inBlock() {} }); }\n",
             "for (var i = (() => { function inFor() {} }); ; ) {}\n",
-            "const wrapped = (() => { function inside() {} });\n",
+            "const wrapped = (() => { function inParentheses() {} });\n",
             "{ var hoisted = function* () { function yielded() {} }; }\n",
+            "const direct = () => { function named() {} };\n",
         ),
     );
     assert_eq!(
@@ -1292,11 +1293,68 @@ fn a_binding_that_is_no_definition_names_nothing_inside_it() {
             "function|inBlock",
             "function|inFor",
             "function|wrapped",
-            "function|wrapped.inside",
+            "function|inParentheses",
             "function|hoisted",
-            "function|hoisted.yielded",
+            "function|yielded",
+            "function|direct",
+            "function|direct.named",
         ]
     );
+}
+
+/// A new binding takes no name from a definition that another file has; the calls written in it show under it all the
+/// same, by where they stand.
+#[test]
+fn a_new_binding_keeps_the_names_of_the_definitions_in_it_and_holds_its_calls() {
+    use provemap_engine::confine::Root;
+    use provemap_engine::fresh::Freshness;
+    use provemap_engine::query::answer::{self, Cache, View};
+    let (root, data) = build(
+        "kept_names",
+        &[
+            (
+                "added.js",
+                "function fromAdded() {}\nconst wrap = (function Named() { function read() { fromAdded(); } });\n",
+            ),
+            (
+                "existing.js",
+                "function fromExisting() {}\nfunction wrap() { function Named() { function read() { fromExisting(); } } }\n",
+            ),
+            (
+                "gen.js",
+                "function work() {}\nconst gen = function* () { work(); };\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        rows(
+            &data,
+            "SELECT path, qualified_name FROM symbols WHERE name = 'read' AND kind = 'function' ORDER BY path"
+        ),
+        [
+            ["added.js", "Named.read"],
+            ["existing.js", "wrap.Named.read"]
+        ]
+    );
+    let root = Root::new(&root).unwrap();
+    let cache = Cache::default();
+    let text = |query: &str, view: View| {
+        Reader::open(&data)
+            .unwrap()
+            .read(|c| answer::answer(c, &root, &cache, query, view, &Freshness::default()))
+            .unwrap()
+            .value
+            .text
+    };
+    let read = text("wrap.Named.read", View::Uses);
+    assert!(
+        read.contains("fromExisting") && !read.contains("fromAdded"),
+        "{read}"
+    );
+    let uses = text("gen", View::Uses);
+    assert!(uses.contains("  work  2  possible"), "{uses}");
+    let path = text("gen -> work", View::Path);
+    assert!(path.contains("route 1 of 1, 1 hop"), "{path}");
 }
 
 #[test]

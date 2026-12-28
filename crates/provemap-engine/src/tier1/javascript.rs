@@ -103,9 +103,7 @@ impl Rules for JavaScriptRules {
                     "property_identifier" | "private_property_identifier"
                 )
             }),
-            "variable_declarator" => node
-                .child_by_field_name("value")
-                .is_some_and(function_in_any_form)
+            "variable_declarator" => function_valued(node.child_by_field_name("value"))
                 .then(|| node.child_by_field_name("name"))
                 .flatten()
                 .filter(|n| n.kind() == "identifier"),
@@ -129,12 +127,6 @@ impl Rules for JavaScriptRules {
             return None;
         }
         text.get(name.byte_range()).filter(|n| !n.is_empty())
-    }
-
-    /// The pinned patterns name a body wherever a declarator binds a bare arrow or function; in another form it is named only
-    /// where the declarator is a definition, so that what lies in it elsewhere keeps its name.
-    fn named_only_as_definition(&self, node: Node<'_>) -> bool {
-        node.kind() == "variable_declarator" && !function_valued(node.child_by_field_name("value"))
     }
 
     /// A binding of one name whose value is a function is a function, in whatever form the value is written.

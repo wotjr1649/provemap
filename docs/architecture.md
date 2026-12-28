@@ -509,8 +509,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   methods, classes, functions and constants from the pinned patterns (a function or arrow bound by a declarator, an assignment or an object pair is a
   function, and so is the one name of a file-level declaration whose value is a function in any other form, a generator expression or a function
   in parentheses; `constructor` is no symbol, an `export` of an assignment of a literal or call is a constant); a class, function, method, constructor
-  and such a binding name what lies inside them; a declarator of a generator expression or a function in parentheses does so
-  only where it is a definition, so what lies in another keeps its name.
+  and such a binding of a bare function or arrow name what lies inside them; a generator expression or a function in
+  parentheses bound by a declarator names nothing, so what lies in it keeps the name it has without the binding.
   The adapter's own patterns add each name a file-level binding of another value declares
   (also inside an object or array pattern): `const` and `using` are `constant`, `let` and `var` `variable`. File level is what the
   TypeScript partition does not mark local: a `const`, `let` or `using` of the file itself (exported too), and a `var` that no function
