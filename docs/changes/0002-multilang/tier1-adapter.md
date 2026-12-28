@@ -31,7 +31,9 @@ qualifier from the parent node); `prefix` (what every top-level qualified name o
 reference takes when several rows share its suffix, see below); `bound` (the names a definition's captured `@name` node
 binds: the node itself, or the identifiers of a destructuring pattern or a tuple or list target, which a query cannot
 follow down); `holds_locals` (whether what a value is bound to inside a node is a local or a member: a JavaScript
-function or class static block and the initializer of a `for`, a Python function or class). None of them reads another file, the store or the network.
+function or class static block and the initializer of a `for`, a Python function or class); `named_only_as_definition`
+(a scope that is one only where its node is a definition outside every such node: a JavaScript declarator of a function in a
+form the pinned patterns do not name). None of them reads another file, the store or the network.
 
 `Spec` tables, one row per upstream capture suffix the language uses: `defs: suffix → symbol kind` (for example
 `definition.function → function`, `method` by `Rules` where the container says so) and `refs: suffix → (edge kind, target

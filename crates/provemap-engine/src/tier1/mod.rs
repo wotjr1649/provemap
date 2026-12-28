@@ -87,6 +87,11 @@ pub trait Rules: Sync {
     /// The name of a class or function scope node (the nodes whose names qualify the names inside them); `None` for any other node
     /// and for one whose name is absent or damaged.
     fn scope_name<'t>(&self, node: Node<'t>, text: &'t str) -> Option<&'t str>;
+    /// Whether a scope [Rules::scope_name] names is one only where the node is the `@definition` node of a definition
+    /// outside every node that holds locals: a binding in a form the pinned patterns do not name.
+    fn named_only_as_definition(&self, _node: Node<'_>) -> bool {
+        false
+    }
     /// The symbol kind of a definition the table gave `default`: `item` is its `@definition` node, `enclosing` the scope node around it
     /// (the innermost one outside every ERROR).
     fn symbol_kind(
@@ -258,6 +263,11 @@ impl StaticQuery {
             .iter()
             .flat_map(|f| [(f.name.id(), ()), (f.item.id(), ())])
             .collect();
+        let items: HashSet<usize> = facts
+            .iter()
+            .filter(|f| f.def)
+            .map(|f| f.item.id())
+            .collect();
         // 2. one walk with an explicit stack: scopes outside every ERROR, the error marks, and the context of each captured node
         let mut scopes: Vec<Scope> = vec![];
         let mut seen: HashMap<usize, Seen> = HashMap::new();
@@ -294,6 +304,8 @@ impl StaticQuery {
                 if !in_error
                     && !node.is_error()
                     && let Some(name) = spec.rules.scope_name(node, text)
+                    && (!spec.rules.named_only_as_definition(node)
+                        || (!in_body && items.contains(&node.id())))
                 {
                     let qualified = match scope {
                         NONE => top(node, name),

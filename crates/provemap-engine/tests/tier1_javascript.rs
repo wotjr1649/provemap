@@ -1263,6 +1263,42 @@ fn a_binding_of_a_function_in_any_form_is_one_function_and_a_call_target() {
     assert_eq!(e.len(), 6, "{e:?}");
 }
 
+/// A declarator that the pinned patterns do not name, and that is no definition either, names nothing: what lies in it
+/// keeps the name it has without the binding.
+#[test]
+fn a_binding_that_is_no_definition_names_nothing_inside_it() {
+    let (syms, _) = extract(
+        "a.js",
+        concat!(
+            "function outer() {\n",
+            "  const local = (() => { function inside() {} });\n",
+            "  var gen = function* () { function within() {} };\n",
+            "  const bare = () => { function kept() {} };\n",
+            "}\n",
+            "{ const blocked = (() => { function inBlock() {} }); }\n",
+            "for (var i = (() => { function inFor() {} }); ; ) {}\n",
+            "const wrapped = (() => { function inside() {} });\n",
+            "{ var hoisted = function* () { function yielded() {} }; }\n",
+        ),
+    );
+    assert_eq!(
+        kinds_and_names(&syms),
+        [
+            "function|outer",
+            "function|outer.inside",
+            "function|outer.within",
+            "function|outer.bare",
+            "function|outer.bare.kept",
+            "function|inBlock",
+            "function|inFor",
+            "function|wrapped",
+            "function|wrapped.inside",
+            "function|hoisted",
+            "function|hoisted.yielded",
+        ]
+    );
+}
+
 #[test]
 fn a_javascript_binding_added_changed_and_removed_equals_a_full_rebuild() {
     let (root, data, mut ix) = fixture_graph("bindings");
