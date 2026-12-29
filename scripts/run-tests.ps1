@@ -2,9 +2,10 @@
 # the parallel jobs `test-heavy` and `test-rest` (spec B11: the clock is wall time, so jobs that run side by side count once).
 #   pwsh -NoProfile -File scripts/run-tests.ps1 -Part heavy|rest   run one half (cargo test, then the 60-second report)
 #   pwsh -NoProfile -File scripts/run-tests.ps1 -Verify            list the tests of both halves and of the whole run and compare
-# $heavy names the integration-test targets of the heavy half, chosen by their CI times so that the halves finish together; the
-# rest half is every other test target, the unit tests of the library and the binaries, and the doc tests, computed from
-# `cargo metadata`, so a new test target runs in the rest half and cannot be left out. A name here that is no test target fails.
+# $heavy names the integration-test targets of the heavy half: the engine's seeded, matrix and differential tests. The halves
+# need not finish together. The rest half is every other test target, the unit tests of the library and the binaries, and the
+# doc tests, computed from `cargo metadata`, so a new test target runs in the rest half and cannot be left out. A name here
+# that is no test target fails.
 param(
     [ValidateSet('heavy', 'rest')][string]$Part,
     [switch]$Verify

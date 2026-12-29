@@ -120,7 +120,7 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # The pull-request test run is split over two parallel jobs to shorten the run, whose wall time is reported against the
-  # 600 s of spec B11. scripts/run-tests.ps1 names the four slowest integration-test targets for `test-heavy`; `test-rest`
+  # 600 s of spec B11. scripts/run-tests.ps1 names the integration-test targets of `test-heavy`; `test-rest`
   # runs every other test target, the unit tests and the doc tests, and proves with -Verify that the two halves together are
   # exactly `cargo test --workspace --locked`. Both report tests over 60 seconds. `test-heavy` only reads the cargo cache;
   # `test-rest` builds every test target (the tier-table check and -Verify need them) and is the job that saves it.

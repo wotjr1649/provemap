@@ -246,8 +246,9 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   and `test-rest` (spec B11 measures wall time, so jobs that run side by side count once). `test-heavy` runs the
   integration-test targets named in the script's `$heavy` list (`conformance_mixed_seeded`,
   `conformance_mixed_tier1_seeded`, `conformance_matrix`, `conformance_matrix_tier1`, `conformance_matrix_mixed`,
-  `differential`, `conformance_seeded`: the slowest by CI time, balanced against the rest; the matrix and mixed seeded
-  tests are split into binaries of at most four CPU-bound tests, which cargo runs one after another); `test-rest` runs
+  `differential`, `conformance_seeded`: the engine's seeded, matrix and differential tests, which are not the slowest
+  targets, so the halves need not finish together; the matrix and mixed seeded tests are split into binaries of at most
+  four CPU-bound tests, which cargo runs one after another); `test-rest` runs
   every other test target, the unit tests of the library and the binaries, and the doc tests, computed from `cargo
   metadata`, so a new test target runs in `test-rest` and cannot be left out. Both halves use `--workspace --locked` and
   then apply the 60-second report to their own log. `test-rest` also runs `scripts/run-tests.ps1 -Verify`, which lists
