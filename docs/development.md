@@ -1,12 +1,13 @@
 # Development
 
 How changes are built, reviewed and merged, and how evaluation corpora and oracles are run.
-[AGENTS.md](../AGENTS.md) takes precedence.
+The sections that [AGENTS.md](../AGENTS.md) names bind like it. Where it states in short a rule that is given in full
+here, the stricter reading holds; otherwise AGENTS.md takes precedence.
 
 ## Commands
 
-Once the Cargo workspace exists (crates `provemap-engine`, `provemap` and the development tool `provemap-eval`), run
-from the repository root on Windows before pushing:
+The workspace has the crates `provemap-engine`, `provemap` and the development tool `provemap-eval`. Run from the
+repository root on Windows before pushing:
 
 ```sh
 cargo fmt --all --check
@@ -39,22 +40,27 @@ pull-request tier; what runs where is in "Test tiers" and "CI".
   `status.md` is used.
 - One branch per task and a pull request into `main`. The proof goes in the pull-request description; no status log is
   written per pull request.
-- A pull request that changes `Cargo.lock` lists every new or changed package with its publication date.
+- Registry dependencies, transitive ones included, use versions published at least 7 days before they are added or
+  bumped; `Cargo.lock` (committed) fixes the exact versions; git dependencies are pinned by the full commit SHA of a
+  release tag.
+- One pull request may upgrade several, listing each old and new version in its description. A pull request that changes
+  `Cargo.lock` lists every new or changed package with its publication date.
 
 ## Review and merge
 
-1. A review is required when the pull request changes the store, the linker, answers, the MCP surface, path safety,
-   dependencies or a gate; other pull requests need none. A read-only reviewer agent that did not write the change checks
-   it against AGENTS.md and, when it belongs to a change, that change's records.
+1. One independent review is required when the pull request changes the store, the linker, answers, the MCP surface,
+   path safety, dependencies or a gate; other pull requests need none. A read-only reviewer agent that did not write the
+   change checks it against AGENTS.md and, when it belongs to a change, that change's records.
 2. The reviewer's report is posted verbatim, unedited by the author, as a pull-request comment headed
    `Reviewer report`, naming the head commit SHA it
    reviewed and listing each finding with its resolution. Comments from accounts other than the repository owner's
    do not count.
 3. The pull request is ready when the nightly gate (step 5) allows the merge and, where a review is required, the latest
-   `Reviewer report` names the current head SHA and ends with `0 open findings`. Whether an agent may merge it is decided
-   by AGENTS.md. A merge uses `gh pr merge --merge --match-head-commit <sha>`, so that a later push is not merged unseen.
-4. Before each push, run `git fetch`, check that `git diff --stat origin/main...HEAD` shows only intended files, and scan
-   the diff for secrets and host paths with a search that prints only file and line, never the matched text.
+   `Reviewer report` names the current head SHA and ends with `0 open findings`. Who may merge it is under "Who merges"
+   below. A merge uses `gh pr merge --merge --match-head-commit <sha>`, so that a later push is not merged unseen.
+4. Before each push, run the pre-push commands of "Commands" and `git fetch`, check that
+   `git diff --stat origin/main...HEAD` shows only intended files, and scan the diff for secrets and host paths with a
+   search that prints only file and line, never the matched text.
 5. **Nightly gate.** A nightly failure blocks the next merge (0002 spec B11) until it is fixed or the owner decides. A green `ci`
    does not carry this, because a nightly can fail after `ci` finished: immediately before the merge command, run
    `pwsh -NoProfile -File scripts/nightly-gate.ps1` (it reads the runs of `nightly.yml` on `main` with `gh`). The merge
@@ -82,14 +88,40 @@ pull-request tier; what runs where is in "Test tiers" and "CI".
    (`gh workflow run nightly.yml --ref main`); once that run has completed successfully the gate applies as above. An empty
    history never clears the gate for any other pull request.
 
+**Who merges.** An agent may merge its own pull request only when all of these hold: `main` has branch protection that
+requires the `ci` check and is enforced for administrators (`gh api repos/wotjr1649/provemap/branches/main/protection`:
+`enforce_admins.enabled` is true and `ci` is among the required status checks; any other response, including 404 or
+403, means no protection); `ci` passed on the current head commit; a required review names that head commit and left no
+open finding; `scripts/nightly-gate.ps1` (step 5) prints `CLEAR` at the merge; and nothing in the pull request needs the
+owner. Otherwise the owner approves the merge, and `ci` must still pass once it exists.
+
+**What needs the owner.** The owner's approval is needed to merge a pull request that touches any of these, whatever the
+checks and review say: `.github/`, `deny.toml`, `clippy.toml`, `.cargo/`, `rust-toolchain.toml`, `.gitignore`,
+`.gitattributes`, any `Cargo.toml`, `Cargo.lock`, build scripts, `plugin/`, `scripts/`, any `AGENTS.md` or `CLAUDE.md`,
+`.claude/`, `.codex/`, `.mcp.json`, `LICENSE`, `NOTICE`, `docs/development.md`, `eval/corpora.toml`, approval entries
+in `docs/STATUS.md` or a `status.md`, and **gates**, wherever they are: goldens, expected answers, limits, and the code
+that runs and scores them. That includes `eval/goldens/`, `eval/fixtures/`, `eval/questions/`, `eval/kinds.toml`, the
+gate commands of `provemap-eval`, the limits in a change's `spec.md`, and the equality checks in
+`crates/provemap-engine/tests/`: the seeded and matrix lanes (`conformance_*seeded.rs`, `conformance_matrix*.rs`),
+`conformance/b5.rs`, and the operations, seeds and `MustFail` tables they use from `conformance/`. Other documents,
+evaluation code and tests, `conformance_rows.rs` and `conformance/rows.rs` among them, need none: a pinned value in an
+ordinary test is not a gate, though no test is loosened to make it pass.
+
+**Recording an approval.** What counts as one is in AGENTS.md. Quote it with the date and head SHA in a pull-request
+comment before any handoff entry about it. An approval of specific settings counts only when `docs/STATUS.md` on
+`main` records it with the owner's words, the date and the settings named.
+
 ## Tools
 
 Tools agents may run besides provemap's own code, with where their version is recorded (in the golden file headers or
-the change's `status.md`):
+the change's `status.md`). Agents may build and run provemap's own code and tests, its pinned toolchain and
+dependencies, git, gh, and the tools this file lists, at the version and from the source it records (npm ones installed
+with `--ignore-scripts`).
 
 | Tool | Source | Use |
 |---|---|---|
 | Rust toolchain from `rust-toolchain.toml`, MSVC build tools, git, gh | official installers | build, test, repository work |
+| PowerShell 7 (`pwsh`) | official installer | the scripts in `scripts/` |
 | `cargo-deny` in CI | official release asset `cargo-deny-0.22.1-x86_64-pc-windows-msvc.tar.gz` (release `0.22.1`, published 2026-11-24), SHA-256 `b8d7e473f54c328cc528ef8aea221c40b5ccac3d63844aa056f86ed0886800a2` taken from the release's API metadata and pinned in `ci.yml` (upstream publishes no attestation) | licence, source and ban checks |
 | `cargo-deny` locally, `cargo-about` | `cargo install --locked --version <pinned>` (`cargo-deny` 0.22.1) | licence and notices checks |
 | rust-analyzer | official GitHub release, pinned tag | Rust oracle |
@@ -99,8 +131,16 @@ the change's `status.md`):
 | GitHub Linguist data (`languages.yml`, `heuristics.yml`, `generic.yml`, `LICENSE`) | `gh api` at the pinned commit of `crates/provemap-engine/data/linguist/PIN.toml` (v9.8.1, commit `c09135bc6c34671e03daa576b228b2f8863ab44d`, MIT), read as data by the converter in `crates/provemap-engine/tests/detect/convert.rs`, never executed | language detection table; development and the bump procedure only ("Linguist data") |
 | `curl.exe` built into Windows (`%SystemRoot%\System32\curl.exe`) | ships with Windows | GET requests to `https://crates.io/api/v1/` only, for publication dates; version recorded in the change's `status.md` |
 
-Tools not in this table are not run (AGENTS.md), except comparison and evaluation tools under the next section.
-Tools installed with `cargo install` or npm follow the same 7-day version rule as dependencies.
+Tools not in this table are not run, and no other third-party code or binary either (corpus content, other downloaded
+tools, package install scripts, SQL from a corpus), except comparison and evaluation tools under "Comparison and
+evaluation tools" and what this file allows for reviewed corpora: this machine holds the owner's credentials and other
+projects (D-028). Tools installed with `cargo install` or npm follow the same 7-day version rule as dependencies.
+
+When isolation is needed, use only Microsoft Execution Containers (MXC); never Windows Sandbox or a virtual machine.
+Comparison and evaluation tools run under their conditions need none. MXC is a development and evaluation harness, never
+part of the product, usable only after the owner says this machine supports it and a trial run of MXC on a harmless
+command succeeds; until then, do not run what would need it. Inside MXC, run only what an approved plan or the owner
+allows.
 
 ## Linguist data
 
@@ -168,7 +208,8 @@ the static review remain of that barrier. A tool that cannot meet one is not run
    a process environment block in PowerShell) holding only `PATH` (the runtime's and the system directories),
    `SystemRoot`, `windir`, `ComSpec`, `PATHEXT`, `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `HOME`,
    `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` (the last six pointing at a throwaway directory),
-   `DO_NOT_TRACK=1` and the tool's own switches from (3). No tokens, keys or credentials. Install and input paths are
+   `DO_NOT_TRACK=1` and the tool's own switches from (3), among which `CODEGRAPH_WATCH_DEBOUNCE_MS` counts (the
+   owner's reading of 2026-12-07, `docs/STATUS.md`). No tokens, keys or credentials. Install and input paths are
    passed as arguments. Record the variable names, never their values.
 6. **Commands and inputs:** only commands that index, sync and query, and a watcher or daemon the agent starts for the
    run, listening on loopback or a named pipe only. Never ones that install hooks, write host, editor or agent
@@ -176,9 +217,11 @@ the static review remain of that barrier. A tool that cannot meet one is not run
    compared in its local mode only, and the report says so. Inputs are copies under `%LOCALAPPDATA%\provemap-eval\` of
    development corpora as `fetch` leaves them, of this repository made by `git archive` and stripped as the fetcher
    strips corpora ("Corpora and oracles"), or of synthetic trees and scenario fixtures provemap's own code generates
-   (its tests or `provemap-eval`). Never held-out corpora or original checkouts, and never a corpus's dependencies or
-   scripts. Outputs and logs go under `%LOCALAPPDATA%\provemap-eval\`, never into the repository; what a tool can
-   only write into the throwaway directory is copied out if kept as evidence.
+   (its tests or `provemap-eval`). A corpus copy with files the harness generates added and removed, the corpus's own
+   files untouched, is also an input (the owner's reading of 2026-12-07, `docs/STATUS.md`). Never held-out corpora or
+   original checkouts, and never a corpus's dependencies or scripts. Outputs and logs go under
+   `%LOCALAPPDATA%\provemap-eval\`, never into the repository; what a tool can only write into the throwaway directory
+   is copied out if kept as evidence.
 7. **Before and after:** before the install, snapshot running processes, listening ports, scheduled tasks, services,
    `Run` keys, the Startup folder, the user's environment and `PATH`, the repository's `git status` and the user's
    agent, editor, git and shell configuration. While a watcher or daemon runs, list the listening ports and record
@@ -295,42 +338,42 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `questions` | PR | same | `provemap-eval questions --not-worse-than eval/questions/floor.toml` with `--bin` and a `--repo` for each tree | 0003 G1 (no recorded or added question scores below the record; owner, 2026-12-26) | job `questions` |
 | `tier-table` | PR | same | `pwsh -NoProfile -File scripts/check-test-tiers.ps1` | 0002 B11 (inventory covered) | job `test-rest` |
 | `test-split` | PR | same | `pwsh -NoProfile -File scripts/run-tests.ps1 -Verify` | 0002 B11 (the two test jobs together run every test once) | job `test-rest` |
-| `provemap-engine:lib` | PR | same | `cargo test --workspace --locked` | engine unit tests, and the query-plan guard of the partition-row check (I7: primary-key seeks, no fact-table scan). It also has seven real-transition checks of the watch loop's periodic deadline and deferred BUSY paths, driven by explicit instants and no sleeps (0002 O5 retry coverage) | 80 run, 1 ignored (below) |
-| `provemap-engine:test/confine` | PR | same | same | 0001 A10 (confined module, each caller) | 7 tests |
-| `provemap-engine:test/data_location` | PR | same | same | 0002 B10 (data location: default-mode placement, pin, initialization protocol, owner record, placed writer and reader; Windows) | 32 tests |
-| `provemap-engine:test/detect` | PR | same | same | 0002 B1, S5: the pinned Linguist data, its exact-shape reader and converter, the committed table and its independent check (D1–D9); the detector against the hand-written manifest (T1–T7b); the assigned language in the graph, the tier guard and the O-5 locked-file contract (T8–T16, T20a, T22); the language status (`store::language_status`, `detect::LANGUAGES`): counts, kinds and tiers against the manifest, versions, partition sets, tier-0 and tier-2 resolution, both data placements, `\\?\` roots, the four settings, corrupt metadata, identity unchanged (T17–T26); 0002 S5 follow-up (partition record and row integrity, design revision 3): a lost partition record on a published graph in the status and for every writer, a loss during an attempt refused at commit, the explicit rebuild equal to a fresh build, rows that contradict the stored set refused by the reader and by the writer (V1, V2), repeated partition names (I1–I6, with I2b) | 50 tests (the 43 earlier ones took about 4 s; the 7 added are in `.scratch/s5-notes/integrity-ready.md`) |
-| `provemap-engine:test/differential` | PR | same | same | 0001 A2 on the toy extractor and its invalidator mutation test; the same on the toy pair under dispatch (0002 S4: `mixed_toy_incremental_equals_full`, 50 seeds, and `mixed_toy_mutation`: rules 1 and 2 fail a seed, rule 6 is silent) | 4 tests (about 35 s together, in parallel) |
-| `provemap-engine:test/exclusion` | PR | same | same | 0002 B10(b) (the data directory `.provemap` is never indexed, scanned, classified or read by path) | 10 tests (b2 and b4 Windows only) |
-| `provemap-engine:test/failure` | PR | same | same | 0001 O-5 failure isolation (architecture §13). It also has one BUSY-rollback recovery check with a reader holding the old snapshot across the recovery commit, then equality with a full rebuild (0002 O5 retry coverage). The threaded periodic-deadline check keeps its 550 ms observation and old assertions and also fails a run those accept unless its fresh-start, ordinary-selection, injected-pause, reset, recovery, poll and final-snapshot evidence holds; four tests judge fabricated records through the same report path (0002 O5 verification, design 263) | 27 tests |
-| `provemap-engine:test/git_index` | PR | same | same | 0002 B10(b) (git index reader: SHA-1, grammar, limits, real indexes of versions 2–4 and git's extensions, linear work on adversarial names) | 12 tests; the largest builds a 64 MB index (about 6 s) |
-| `provemap-engine:test/in_repository` | PR | same | same | 0002 B10(b) (in-repository data location: index-gated creation, `GIT_*` refusal, gitdir files and worktrees, container and sibling admission, hand-over; Windows; uses the git command line) | 17 tests |
-| `provemap-engine:test/index` | PR | same | same | full and incremental indexing, `fresh_paths` (0001 P2); language of indexed rows (0002 S4; a path no extractor owns carries the detector's label, S5) | 12 tests |
-| `provemap-engine:test/conformance_rows` | PR | same | same | 0002 S4 PR 4a: the runner rows 1 to 5 (parse, extract, resolve, composition, partitions alone) and the S7 query row, for Rust, TypeScript, Markdown, Python, Go, Java and JavaScript adapters on hand-written fixtures and the mixed fixtures; B5 `b5_rebuild_identity` (Windows; fixture part, on `mixed` and on `mixed-tier1` with Go, Java, JavaScript and Python) | 9 tests (1 Windows only) |
-| `provemap-engine:test/conformance_seeded` | PR | same | same | 0002 S4 PR 4a: B4 on the Rust, TypeScript, Markdown, Python, Go, Java and JavaScript fixtures (`*_incremental_equals_full`, 50 seeds each, every operation checked against a fresh full build made through the shared empty-store helper) | 7 tests |
-| `provemap-engine:test/conformance_mixed_seeded` | PR | same | same | 0002 S4 PR 4a: B2(d), B4 on the mixed fixture (`mixed_incremental_equals_full`, 50 seeds, three languages in one script; `mixed_js_incremental_equals_full`, 50 seeds on the JavaScript transition fixture); one of two binaries of the mixed seeded lane (owner item 11 of the S4 decisions: the 60 s rule) | 2 tests |
-| `provemap-engine:test/conformance_mixed_tier1_seeded` | PR | same | same | B4 on the expanding mixed fixture (`mixed_tier1_incremental_equals_full`, 50 seeds, Go, Java, JavaScript and Python as the fourth to seventh); alone in its binary because it is the longest conformance test (split from `conformance_mixed_seeded`, 60 s rule, B11) | 1 test |
-| `provemap-engine:test/conformance_matrix` | PR | same | same | 0002 S4 PR 4a: the mutation matrix as data (`*_mutation_matrix`, owner Q6) on the Rust, TypeScript and Markdown fixtures and the mixed fixture | 4 tests |
-| `provemap-engine:test/conformance_matrix_tier1` | PR | same | same | the mutation matrix on the Python, Go, Java and JavaScript fixtures (split from `conformance_matrix`, 60 s rule, B11) | 4 tests |
-| `provemap-engine:test/conformance_matrix_mixed` | PR | same | same | the mutation matrix on the mixed-tier1 fixture, and on `mixed-js` with rule 7 (the `shares` scope filter and name set of the JavaScript transition) switched off, which must fail a seed (split from `conformance_matrix`, 60 s rule, B11) | 2 tests |
+| `provemap-engine:lib` | PR | same | `cargo test --workspace --locked` | engine unit tests, and the query-plan guard of the partition-row check (I7: primary-key seeks, no fact-table scan). It also has seven real-transition checks of the watch loop's periodic deadline and deferred BUSY paths, driven by explicit instants and no sleeps (0002 O5 retry coverage) | the ignored test has a NIGHTLY row below |
+| `provemap-engine:test/confine` | PR | same | same | 0001 A10 (confined module, each caller) | |
+| `provemap-engine:test/data_location` | PR | same | same | 0002 B10 (data location: default-mode placement, pin, initialization protocol, owner record, placed writer and reader; Windows) | |
+| `provemap-engine:test/detect` | PR | same | same | 0002 B1, S5: the pinned Linguist data, its exact-shape reader and converter, the committed table and its independent check (D1–D9); the detector against the hand-written manifest (T1–T7b); the assigned language in the graph, the tier guard and the O-5 locked-file contract (T8–T16, T20a, T22); the language status (`store::language_status`, `detect::LANGUAGES`): counts, kinds and tiers against the manifest, versions, partition sets, tier-0 and tier-2 resolution, both data placements, `\\?\` roots, the four settings, corrupt metadata, identity unchanged (T17–T26); 0002 S5 follow-up (partition record and row integrity, design revision 3): a lost partition record on a published graph in the status and for every writer, a loss during an attempt refused at commit, the explicit rebuild equal to a fresh build, rows that contradict the stored set refused by the reader and by the writer (V1, V2), repeated partition names (I1–I6, with I2b) | |
+| `provemap-engine:test/differential` | PR | same | same | 0001 A2 on the toy extractor and its invalidator mutation test; the same on the toy pair under dispatch (0002 S4: `mixed_toy_incremental_equals_full`, 50 seeds, and `mixed_toy_mutation`: rules 1 and 2 fail a seed, rule 6 is silent) | run in parallel |
+| `provemap-engine:test/exclusion` | PR | same | same | 0002 B10(b) (the data directory `.provemap` is never indexed, scanned, classified or read by path) | b2 and b4 Windows only |
+| `provemap-engine:test/failure` | PR | same | same | 0001 O-5 failure isolation (architecture §13). It also has one BUSY-rollback recovery check with a reader holding the old snapshot across the recovery commit, then equality with a full rebuild (0002 O5 retry coverage). The threaded periodic-deadline check keeps its 550 ms observation and old assertions and also fails a run those accept unless its fresh-start, ordinary-selection, injected-pause, reset, recovery, poll and final-snapshot evidence holds; four tests judge fabricated records through the same report path (0002 O5 verification, design 263) | |
+| `provemap-engine:test/git_index` | PR | same | same | 0002 B10(b) (git index reader: SHA-1, grammar, limits, real indexes of versions 2–4 and git's extensions, linear work on adversarial names) | the largest builds a 64 MB index (about 6 s) |
+| `provemap-engine:test/in_repository` | PR | same | same | 0002 B10(b) (in-repository data location: index-gated creation, `GIT_*` refusal, gitdir files and worktrees, container and sibling admission, hand-over; Windows; uses the git command line) | |
+| `provemap-engine:test/index` | PR | same | same | full and incremental indexing, `fresh_paths` (0001 P2); language of indexed rows (0002 S4; a path no extractor owns carries the detector's label, S5) | |
+| `provemap-engine:test/conformance_rows` | PR | same | same | 0002 S4 PR 4a: the runner rows 1 to 5 (parse, extract, resolve, composition, partitions alone) and the S7 query row, for Rust, TypeScript, Markdown, Python, Go, Java and JavaScript adapters on hand-written fixtures and the mixed fixtures; B5 `b5_rebuild_identity` (Windows; fixture part, on `mixed` and on `mixed-tier1` with Go, Java, JavaScript and Python) | |
+| `provemap-engine:test/conformance_seeded` | PR | same | same | 0002 S4 PR 4a: B4 on the Rust, TypeScript, Markdown, Python, Go, Java and JavaScript fixtures (`*_incremental_equals_full`, 50 seeds each, every operation checked against a fresh full build made through the shared empty-store helper) | |
+| `provemap-engine:test/conformance_mixed_seeded` | PR | same | same | 0002 S4 PR 4a: B2(d), B4 on the mixed fixture (`mixed_incremental_equals_full`, 50 seeds, three languages in one script; `mixed_js_incremental_equals_full`, 50 seeds on the JavaScript transition fixture); one of two binaries of the mixed seeded lane (owner item 11 of the S4 decisions: the 60 s rule) | |
+| `provemap-engine:test/conformance_mixed_tier1_seeded` | PR | same | same | B4 on the expanding mixed fixture (`mixed_tier1_incremental_equals_full`, 50 seeds, Go, Java, JavaScript and Python as the fourth to seventh); alone in its binary because it is the longest conformance test (split from `conformance_mixed_seeded`, 60 s rule, B11) | |
+| `provemap-engine:test/conformance_matrix` | PR | same | same | 0002 S4 PR 4a: the mutation matrix as data (`*_mutation_matrix`, owner Q6) on the Rust, TypeScript and Markdown fixtures and the mixed fixture | |
+| `provemap-engine:test/conformance_matrix_tier1` | PR | same | same | the mutation matrix on the Python, Go, Java and JavaScript fixtures (split from `conformance_matrix`, 60 s rule, B11) | |
+| `provemap-engine:test/conformance_matrix_mixed` | PR | same | same | the mutation matrix on the mixed-tier1 fixture, and on `mixed-js` with rule 7 (the `shares` scope filter and name set of the JavaScript transition) switched off, which must fail a seed (split from `conformance_matrix`, 60 s rule, B11) | |
 | `provemap-engine:test/markdown` | PR | same | same | S6 P7 synthetic labels and drift, incremental/full equality, reclassification, silent sites and O5 | Windows locked input included |
 | `markdown-replay` | ACC | S6, after local input approval | `provemap-eval markdown-replay` | Real P7 labels and directed healthy controls, full and incremental comparison | offline, see below |
-| `provemap-engine:test/mixed` | PR | same | same | 0002 B2 (cross-language negatives N1–N11 on a test-local composite extractor; source scan of resolver queries); 0002 S4 PR 3 (dispatch, per-partition reach with the `resolved_by_partition` counter and N12, `walk_inputs` per partition and its TypeScript projection, `meta.partitions`, ancestor `node_modules` through `Dispatch` and the composite, engine-wide O-5 scope on mixed locked inputs) | 50 tests (4 Windows only) |
-| `provemap-engine:test/rust` | PR | same | same | 0001 A5; Rust binder and A1 regressions | 58 tests |
-| `provemap-engine:test/smoke` | PR | same | same | pinned parsers (0001 P0, A11) | 3 tests |
-| `provemap-engine:test/store` | PR | same | same | 0001 A4(a) and (c) in process; storage contracts (architecture §2, §5, §11); language columns, engine identity and its version guard (0002 S4); a file no language owns has a label and no facts (0002 S5), document target integrity (S6); the Python, Go and Java extractors and resolvers in the identity (Tier 1) | 25 tests |
-| `provemap-engine:test/tier1` | PR | same | same | 0002 Tier 1 contract (`docs/changes/0002-multilang/tier1-adapter.md`): the shared static-query adapter, Python, Go and Java: tier and partitions, pins and the spec digest, `Cargo.lock` one source, the target guard and its mutant, no `Status::Resolved` under `tier1/`, Markdown links and `path#Name` (`not_extracted`), collisions across Rust, TypeScript, Python, Go, Java and Markdown, out-of-contract constructs, qualifiers, the more-than-10 rule, deep nesting, the F1 broken fixture, edits and repair equal to a full rebuild, `status` and the relation queries; for Go and Java the type kinds, receiver and package names, `extends` and `implements` by kind, the doc-comment duplicate check, the Java `permits` list | 51 tests |
-| `provemap-engine:test/tier1_javascript` | PR | same | same | 0002 Tier 1 contract, `javascript` row: tier and partitions, ownership by the detector (content-decided extensions stay unowned), the pin, tags BLAKE3, spec digest and versions, `Cargo.lock` one source, the query predicates, the site and target guards and their mutants, Markdown links and `path#Name`, kinds and qualified names, `new a.B()` and receiver chains, constructs outside the contract, the more-than-10 rule, deep nesting, the F1 broken fixture and the swallowing error, edits equal to a full rebuild, `explore`, `relations` and `status` | 22 tests |
-| `provemap-engine:test/javascript_transition` | PR | same | same | 0002 Tier 1 contract, "JavaScript ownership transition": at most one member claims a manifest path, `shares(p)` implies another member owns `p`, `status` counts `.js .jsx .mjs .cjs` under `javascript`, the side inputs the JavaScript extractor emits, the TypeScript-partition edges of `mixed-js` equal `expected-typescript-edges.txt` after the build and after each edit (incremental and full; one line re-recorded by the owner's decision of 2026-12-18), no TypeScript edge targets a JavaScript symbol, and a specifier or import involving a `.es6` or `.jsm` file changes no TypeScript answer (review F1) | 8 tests |
-| `provemap-engine:test/typescript` | PR | same | same | TypeScript binder; one regression per wrong `resolved` kind A1 found | 129 tests |
-| `provemap-engine:test/wal_observation` | PR | same | same | 0001 A4(a), WAL below 256 MiB | 5 tests |
-| `provemap-engine:test/watch` | PR | same | same | change detection (architecture §4); 0001 A3 contracts | 12 run, 2 ignored (below) |
+| `provemap-engine:test/mixed` | PR | same | same | 0002 B2 (cross-language negatives N1–N11 on a test-local composite extractor; source scan of resolver queries); 0002 S4 PR 3 (dispatch, per-partition reach with the `resolved_by_partition` counter and N12, `walk_inputs` per partition and its TypeScript projection, `meta.partitions`, ancestor `node_modules` through `Dispatch` and the composite, engine-wide O-5 scope on mixed locked inputs) | Windows-only cases included |
+| `provemap-engine:test/rust` | PR | same | same | 0001 A5; Rust binder and A1 regressions | |
+| `provemap-engine:test/smoke` | PR | same | same | pinned parsers (0001 P0, A11) | |
+| `provemap-engine:test/store` | PR | same | same | 0001 A4(a) and (c) in process; storage contracts (architecture §2, §5, §11); language columns, engine identity and its version guard (0002 S4); a file no language owns has a label and no facts (0002 S5), document target integrity (S6); the Python, Go and Java extractors and resolvers in the identity (Tier 1) | |
+| `provemap-engine:test/tier1` | PR | same | same | 0002 Tier 1 contract (`docs/changes/0002-multilang/tier1-adapter.md`): the shared static-query adapter, Python, Go and Java: tier and partitions, pins and the spec digest, `Cargo.lock` one source, the target guard and its mutant, no `Status::Resolved` under `tier1/`, Markdown links and `path#Name` (`not_extracted`), collisions across Rust, TypeScript, Python, Go, Java and Markdown, out-of-contract constructs, qualifiers, the more-than-10 rule, deep nesting, the F1 broken fixture, edits and repair equal to a full rebuild, `status` and the relation queries; for Go and Java the type kinds, receiver and package names, `extends` and `implements` by kind, the doc-comment duplicate check, the Java `permits` list | |
+| `provemap-engine:test/tier1_javascript` | PR | same | same | 0002 Tier 1 contract, `javascript` row: tier and partitions, ownership by the detector (content-decided extensions stay unowned), the pin, tags BLAKE3, spec digest and versions, `Cargo.lock` one source, the query predicates, the site and target guards and their mutants, Markdown links and `path#Name`, kinds and qualified names, `new a.B()` and receiver chains, constructs outside the contract, the more-than-10 rule, deep nesting, the F1 broken fixture and the swallowing error, edits equal to a full rebuild, `explore`, `relations` and `status` | |
+| `provemap-engine:test/javascript_transition` | PR | same | same | 0002 Tier 1 contract, "JavaScript ownership transition": at most one member claims a manifest path, `shares(p)` implies another member owns `p`, `status` counts `.js .jsx .mjs .cjs` under `javascript`, the side inputs the JavaScript extractor emits, the TypeScript-partition edges of `mixed-js` equal `expected-typescript-edges.txt` after the build and after each edit (incremental and full; one line re-recorded by the owner's decision of 2026-12-18), no TypeScript edge targets a JavaScript symbol, and a specifier or import involving a `.es6` or `.jsm` file changes no TypeScript answer (review F1) | |
+| `provemap-engine:test/typescript` | PR | same | same | TypeScript binder; one regression per wrong `resolved` kind A1 found | |
+| `provemap-engine:test/wal_observation` | PR | same | same | 0001 A4(a), WAL below 256 MiB | |
+| `provemap-engine:test/watch` | PR | same | same | change detection (architecture §4); 0001 A3 contracts | the ignored tests have NIGHTLY rows below |
 | `provemap-engine:doc` | PR | same | same | none (no tests) | key kept so a first doc test needs no new row |
 | `provemap:bin/provemap` | PR | same | same | CLI and protocol entry points | |
 | `provemap:test/windows` | PR | same | same | S7 synthetic product runs with private temporary settings and local data, B6, A4(b) and A9 protocol coverage | Windows only |
-| `provemap-eval:bin/provemap-eval` | PR | same | same | evaluation tooling; the committed goldens match `eval/goldens/SHA256SUMS`; the allow-list validator (Markdown language, history pairs, cross-entry rules, `corpora/history_tests.rs`); `fetch --pin` and `history-replay` in process (`history/tests.rs`: planning refusals before any network call, staged retrieval with an exclusive target claim, the private replay root, limits, failure injection through seams, exact output grammar; 0002 S6A.2, synthetic inputs only); the test-only integrity checks of the P7 heading reference (`heading_reference.rs`, 0002 S6, P7) | 147 tests, 14 of them in `heading_reference`; two others create a real directory link with a junction, which needs no privilege |
-| `provemap-eval:test/a1_exit` | PR | same | same | 0001 A1 command exit code and kept mismatches; a fixture root is a new directory even when an earlier process left one of a reused name | 5 tests |
-| `provemap-eval:test/corpus_roles` | PR | same | same | held-out fetch refusals (legacy and Markdown) and the load refusal of history on a held-out corpus (through `fetch` only); language and role guards of the evaluation commands (golden, a1, edit-cost, differential, freshness session), legacy and Markdown, `fetch` of a development Markdown corpus is not refused and not tested here; the `golden-typescript` check of every id before tsc starts; the inventory of CLI commands (it proves command names only, not behaviour); `fetch --pin` and `history-replay` refuse before any fetch (every pin of the list has a local tree, so a regressed guard stops at the offline digest check); `--pin` and `--alt` exclude each other; the TypeScript mutation run exits non-zero when a must-fail rule switch fails no seed; offline, on synthetic lists (0002 S6A.1, S6A.2) | 12 tests; launches only the built `provemap-eval`, with absent absolute tool paths |
-| `provemap-eval:test/history_replay` | PR | same | same | `fetch --pin` and `history-replay` as users run them: a cache holding a tree for every pin, so no row can reach the network; exact stdout, exit codes and file-system effects of refusals, replays, kept roots and failures; the fixture-name look-up (0002 S6A.2) | 8 tests, one Windows-only; launches only the built `provemap-eval`, with a cleared environment |
+| `provemap-eval:bin/provemap-eval` | PR | same | same | evaluation tooling; the committed goldens match `eval/goldens/SHA256SUMS`; the allow-list validator (Markdown language, history pairs, cross-entry rules, `corpora/history_tests.rs`); `fetch --pin` and `history-replay` in process (`history/tests.rs`: planning refusals before any network call, staged retrieval with an exclusive target claim, the private replay root, limits, failure injection through seams, exact output grammar; 0002 S6A.2, synthetic inputs only); the test-only integrity checks of the P7 heading reference (`heading_reference.rs`, 0002 S6, P7) | tests that need a real directory link make a junction, which needs no privilege |
+| `provemap-eval:test/a1_exit` | PR | same | same | 0001 A1 command exit code and kept mismatches; a fixture root is a new directory even when an earlier process left one of a reused name | |
+| `provemap-eval:test/corpus_roles` | PR | same | same | held-out fetch refusals (legacy and Markdown) and the load refusal of history on a held-out corpus (through `fetch` only); language and role guards of the evaluation commands (golden, a1, edit-cost, differential, freshness session), legacy and Markdown, `fetch` of a development Markdown corpus is not refused and not tested here; the `golden-typescript` check of every id before tsc starts; the inventory of CLI commands (it proves command names only, not behaviour); `fetch --pin` and `history-replay` refuse before any fetch (every pin of the list has a local tree, so a regressed guard stops at the offline digest check); `--pin` and `--alt` exclude each other; the TypeScript mutation run exits non-zero when a must-fail rule switch fails no seed; offline, on synthetic lists (0002 S6A.1, S6A.2) | launches only the built `provemap-eval`, with absent absolute tool paths |
+| `provemap-eval:test/history_replay` | PR | same | same | `fetch --pin` and `history-replay` as users run them: a cache holding a tree for every pin, so no row can reach the network; exact stdout, exit codes and file-system effects of refusals, replays, kept roots and failures; the fixture-name look-up (0002 S6A.2) | Windows-only cases included; launches only the built `provemap-eval`, with a cleared environment |
 | `a2-rust` | PR | same | job `eval`, leg `differential`: `provemap-eval differential-rust rust-crawdad --seeds 50` | 0001 A2 on the Rust extractor; 0002 B4 (Rust, 50 seeds) | release build and fetched corpus |
 | `a2-rust-mutation` | PR | same | job `eval`, leg `mutation`: `provemap-eval differential-rust rust-crawdad --mutation --seeds 100` | 0001 A2 invalidator mutation test; 0002 B4 | |
 | `a2-typescript` | PR | same | job `eval`, legs `differential-ts-a` and `differential-ts-b`: `provemap-eval differential-typescript typescript-tsyringe --first F --seeds 50`, F = 0 and 50 | 0002 B4 (TypeScript, 100 seeds on a development corpus of 87 files) | release build and fetched corpus |
@@ -342,18 +385,18 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-engine:test/watch::latency_spike_5000_files` | NIGHTLY | same | same | 0001 A3 development diagnostic (5,000 files, 200 saves) | about 80 s locally |
 | `provemap-engine:test/watch::save_patterns` | NIGHTLY | same | same | save-pattern and event-shape observation (architecture §4) | about 410 s locally |
 | `acc-pr-tier` | ACC | exact head, before an acceptance claim | every PR-tier command above | all PR-tier rows at that head | |
-| `acc-a2-1000` | ACC | same | `provemap-eval differential-rust <corpus> --seeds 1000`, `provemap-eval differential-typescript <corpus> --seeds 1000`, and each with `--mutation` | 0001 A2 and 0002 B4: 1,000 seeds per language on the full corpora | the corpora are registered before acceptance (S8, S10); none is chosen here |
+| `acc-a2-1000` | ACC | same | `provemap-eval differential-rust <corpus> --seeds 1000`, `provemap-eval differential-typescript <corpus> --seeds 1000`, and each with `--mutation` | 0001 A2 and 0002 B4: 1,000 seeds per language on the full corpora | no corpora are chosen; S8 and S10, which were to register them, ended (`docs/STATUS.md`) |
 | `acc-a1-dev` | ACC | same | the two A1 commands above | 0001 A1, development part, at that head | |
 | `acc-ignored` | ACC | same | `cargo test --release --locked --workspace -- --ignored` | the NIGHTLY rows at that head (a nightly pass at another commit is not acceptance) | |
-| `acc-a1-heldout` | ACC | the owner's approval in the session, once per language (0001 P9, S10) | not built: the `a1-*` commands refuse held-out corpora | 0001 A1 held-out | never in a schedule or a script |
-| `acc-registered` | ACC | S4 to S10, each from its registered plan | per plan | 0002 B4 (1,000 seeds per language), B5 (the corpora part; its fixture part is `provemap-engine:test/conformance_rows`), B7 to B9, B13; comparison tools ("Comparison and evaluation tools") | rows are added by their steps |
+| `acc-a1-heldout` | ACC | the owner's approval in the session, once per language | not built: the `a1-*` commands refuse held-out corpora | 0001 A1 held-out | never in a schedule or a script; 0001 P9 and S10 ended, and 0003 G3 has its own held-out run |
+| `acc-registered` | ACC | no step is left that registers a plan | per plan | 0002 B4 (1,000 seeds per language), B5 (the corpora part; its fixture part is `provemap-engine:test/conformance_rows`), B7 to B9, B13; comparison tools ("Comparison and evaluation tools") | S4 to S10 ended (`docs/STATUS.md`) and 0003 registers no measurement plans (D-051) |
 
-Obligations that have no test yet, with the step whose pull request adds their rows (so every 0001 A and 0002 B criterion is
-somewhere): 0001 A4(b) (S7), A6 and A7 (S9), remaining A8 scoring (S6), A9 (S7), A11 notices and `dumpbin` (0001 P10); 0002 B2, B3 and B5
-(S4), B6 (S7), B7 to B9 (S8), B10 (S3), B12 (S9), B13 (S10). B11 is this section. 0002 B1 (S5) is covered by the
-`provemap-engine:test/detect` row (the pull-request proof is recorded in the pull-request description).
+Obligations still open, those without a test among them, are in `docs/STATUS.md`, "Open obligations" (remaining A8
+scoring, A9 host acceptance and the release notices of A11 among them). The owner ended the remaining steps of 0001 and
+0002 and the unmet criteria of their specs there on 2026-12-23, so no row is added for them. 0002 B11 is this section,
+and 0002 B1 is covered by the `provemap-engine:test/detect` row.
 
-**Acceptance commands** (exact head, on the development machine; `--locked` on every cargo command, long runs under `jobrun`).
+**Acceptance commands** (exact head, on the development machine; `--locked` on every cargo command).
 First `git fetch`, then require `git rev-parse HEAD` to print the head under acceptance and `git status --porcelain` to print
 nothing. Then, outputs and logs kept under `%LOCALAPPDATA%\provemap-eval\acceptance\<head>\`:
 
@@ -564,10 +607,6 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
   `store::Reader`. It writes `changes.jsonl` (one line per change), `runs.jsonl` (one per tool start) and
   `summary.txt` (medians per corpus and kind, and the faster competitor's median over provemap's, report only).
   Its readings of the plan:
-  - P4r's preliminary comparison may run alongside development under revision 11 of the 0001 plan. Freeze its measured
-    executables and inputs outside work trees; record each batch and its overlapping load, failures, interruptions
-    and remaining coverage. Its timings and ratios are report only and do not block subsequent development. P9's
-    formal measurement rules and all D-028 safety conditions still apply at their respective stages.
   - Changes go to the directory of the first file of the language in path order, among the files provemap indexes,
     whose directories every compared tool indexes: a file under a directory starting with `.` or named in CodeGraph's
     or graphify's ignore lists is passed over. Each run's line in `runs.jsonl` gives the directory, the file that chose

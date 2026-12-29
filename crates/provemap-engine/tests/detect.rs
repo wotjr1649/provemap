@@ -4059,7 +4059,7 @@ fn status_edges() {
 
 // ================================================================ S5 follow-up 218: partition record and row integrity
 //
-// Design revision 3 (.scratch/s5-notes/integrity-design.md), tests I1 to I6 (I7, the query-plan guard, is a unit test in
+// Design revision 3, tests I1 to I6 (I7, the query-plan guard, is a unit test in
 // store.rs). Every fixture is a fresh disposable store; the faults are made with raw SQL on it and nothing else is touched.
 // A case that fails is collected, so one red run shows every case.
 

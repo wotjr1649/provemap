@@ -39,7 +39,7 @@ impl Adapter for RustAdapter {
     }
     fn mutation_rules(&self) -> Vec<(u8, Rule)> {
         // Owner Q6 with item 10: rules 1 to 5 must fail some seed. Rule 6 has no witness in a hand-written fixture (600 seeds, line-level
-        // operations and three targeted mutations stayed silent: .scratch/s4/rule6-options.md); the rust-crawdad mutation leg of CI owns it.
+        // operations and three targeted mutations stayed silent); the rust-crawdad mutation leg of CI owns it.
         (1..=6)
             .map(|r| {
                 (
