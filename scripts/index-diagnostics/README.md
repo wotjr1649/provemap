@@ -15,7 +15,8 @@ executables are started only on a new Rust fixture under the Windows temporary d
 settings and cache directories. Those directories and all command, reply, exit and guard logs are retained.
 The driver requires fixed local volumes for the executable, provenance, evidence and temporary paths, and checks each
 path component for reparse points before opening its descendants. It hashes each executable through a read handle that
-denies concurrent writes and replacement. The handles stay open for the guarded run.
+denies concurrent writes and replacement. It parses the plan and fixture from the same open handles it hashes. These
+handles stay open for the guarded run.
 
 The reviewed build record supplies `base`, `candidate` and `snapshot` objects, each with `commit`, `exe`, `sha256` and
 `command`. Executable paths are absolute. `tools` supplies the exact `cargo`, `rustc`, `git` and `pwsh` versions. The
@@ -90,8 +91,9 @@ The comparison ignores the numeric version printed in answer headers because ind
 or a failed outer `tether` run cannot certify the observations. Keep the raw diagnostic logs in each case.
 An `observed` result exits with code 0 and requires a terminal trace marker with zero dropped records from each traced
 process. A `partial` result exits with code 2 when the definition, relation and equality observations pass but precise
-cost attribution is incomplete. The original observation status and the reason for incomplete attribution remain in
-the result. Other unsuccessful outcomes exit with code 1.
+cost attribution is incomplete. A witnessed `t3` retains its completion timestamp, with earliest completion marked
+unverified when trace records could be missing. The original observation status and the reason for incomplete
+attribution remain in the result. Other unsuccessful outcomes exit with code 1.
 
 ## Limits
 

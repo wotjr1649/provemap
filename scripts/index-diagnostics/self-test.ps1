@@ -156,6 +156,8 @@ Assert-Oracle ((Convert-Trace $terminal 7).reason -ceq 'truncated_trace') 'detec
 Assert-Oracle ((Convert-Trace '' 7).reason -ceq 'missing_or_conflicting_trace_end') 'detect missing terminal trace'
 Assert-Oracle ((Convert-Trace ($terminal.Replace(':0', ':1') + $traceSuffix) 7).reason -ceq 'incomplete_trace_delivery') 'detect dropped trace'
 Assert-Oracle ((Convert-Trace ("provemap-index-diagnostic {`n$terminal`n") 7).reason -ceq 'malformed_trace') 'detect malformed trace'
+Assert-Oracle ((Get-McpEarliestStatus $null) -ceq 'verified_in_recorded_requests') 'qualify earliest completion among recorded requests'
+Assert-Oracle ((Get-McpEarliestStatus 'incomplete_trace_delivery') -ceq 'unverified_incomplete_trace') 'qualify witnessed completion when earlier replies may be unbound'
 $mcpTrace = @(
     @{event = 'mcp_call'; data = @{id = 8; result = @{request_id = 7}}},
     @{event = 'mcp_query'; data = @{parent_id = 8; result = @{db_epoch = 'epoch-a'; graph_version = 2; reached = $true; unconfirmed_paths = 0}}}
@@ -181,7 +183,10 @@ $testRoot = Join-Path ([IO.Path]::GetTempPath()) "provemap-pin-self-test-$([Guid
 New-PlainDirectory $testRoot
 $dummy = Join-Path $testRoot 'dummy.exe'
 $replacement = Join-Path $testRoot 'replacement.exe'
+$planDummy = Join-Path $testRoot 'plan.json'
+$planReplacement = Join-Path $testRoot 'plan-replacement.json'
 $pin = $null
+$planPin = $null
 try {
     Write-NewText $dummy 'fixture bytes'
     Write-NewText $replacement 'different bytes'
@@ -194,8 +199,26 @@ try {
     try { [IO.File]::Replace($replacement, $dummy, [NullString]::Value) } catch { $replaceDenied = $true }
     Assert-Oracle $replaceDenied 'deny atomic replacement while pinned'
     Assert-Oracle (([IO.File]::ReadAllText($dummy)) -ceq 'fixture bytes') 'retain the approved bytes'
+
+    $approvedPlan = '{"scenario":"approved"}'
+    Write-NewText $planDummy $approvedPlan
+    Write-NewText $planReplacement '{"scenario":"replacement"}'
+    $planPin = Open-VerifiedFile $planDummy (Get-TextSha $approvedPlan)
+    Assert-Oracle ($planPin.Position -eq $planPin.Length) 'verification consumed the plan stream'
+    $replaceDenied = $false
+    try { [IO.File]::Replace($planReplacement, $planDummy, [NullString]::Value) } catch { $replaceDenied = $true }
+    Assert-Oracle $replaceDenied 'deny plan replacement between verification and parsing'
+    Assert-Oracle ((Read-StreamJson $planPin).scenario -ceq 'approved') 'parse the verified bytes after rewinding'
+    Assert-Oracle ($planPin.CanRead -and (Get-StreamSha $planPin) -eq (Get-TextSha $approvedPlan)) 'keep the same plan handle open after parsing'
+    $planPin.Dispose()
+    $planPin = $null
+    [IO.File]::Replace($planReplacement, $planDummy, [NullString]::Value)
+    Assert-Oracle ((Read-Json $planDummy).scenario -ceq 'replacement') 'release the file lock when the plan handle closes'
 } finally {
+    if ($planPin) { $planPin.Dispose() }
     if ($pin) { $pin.Dispose() }
+    [IO.File]::Delete($planReplacement)
+    [IO.File]::Delete($planDummy)
     [IO.File]::Delete($replacement)
     [IO.File]::Delete($dummy)
     [IO.Directory]::Delete($testRoot)

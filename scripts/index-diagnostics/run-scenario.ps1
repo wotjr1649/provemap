@@ -79,10 +79,19 @@ function New-PlainDirectory($Path) {
     Assert-PlainDirectory $Path
 }
 
-function Get-Sha($Path) {
+function Open-LocalRead($Path) {
     Assert-LocalPath $Path $false
-    $file = [IO.File]::Open($Path, 'Open', 'Read', 'Read')
-    try { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($file)) }
+    return [IO.File]::Open($Path, 'Open', 'Read', 'Read')
+}
+
+function Get-StreamSha([IO.Stream]$File) {
+    $File.Position = 0
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($File))
+}
+
+function Get-Sha($Path) {
+    $file = Open-LocalRead $Path
+    try { Get-StreamSha $file }
     finally { $file.Dispose() }
 }
 
@@ -107,10 +116,17 @@ function Read-Json($Path) {
     ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($Path, $utf8)) -AsHashtable
 }
 
-function Get-Sources {
-    $files = @('scenario.json', 'oracle.ps1', 'run-scenario.ps1', 'README.md', 'self-test.ps1',
+function Read-StreamJson([IO.Stream]$File) {
+    $File.Position = 0
+    $reader = [IO.StreamReader]::new($File, $utf8, $true, 4096, $true)
+    try { ConvertFrom-Json -InputObject ($reader.ReadToEnd()) -AsHashtable }
+    finally { $reader.Dispose() }
+}
+
+function Get-Sources([IO.FileStream]$ScenarioFile) {
+    $files = @('oracle.ps1', 'run-scenario.ps1', 'README.md', 'self-test.ps1',
         'resource-guard.ps1', 'resource-guard.cs', 'resource-guard-self-test.ps1')
-    $sources = [ordered]@{}
+    $sources = [ordered]@{'scenario.json' = Get-StreamSha $ScenarioFile}
     foreach ($name in $files) { $sources[$name] = Get-Sha (Join-Path $PSScriptRoot $name) }
     $example = 'crates/provemap-engine/examples/index_diagnostics_snapshot.rs'
     $sources[$example] = Get-Sha (Join-Path $projectRoot $example)
@@ -118,10 +134,9 @@ function Get-Sources {
 }
 
 function Open-VerifiedFile($Path, [string]$Sha256) {
-    Assert-LocalPath $Path $false
-    $file = [IO.File]::Open($Path, 'Open', 'Read', 'Read')
+    $file = Open-LocalRead $Path
     try {
-        if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($file)) -ne $Sha256) {
+        if ((Get-StreamSha $file) -ne $Sha256) {
             throw 'File no longer matches its approved SHA-256'
         }
         return $file
@@ -154,7 +169,7 @@ Assert-PlainDirectory $PSScriptRoot
 $oraclePath = Join-Path $PSScriptRoot 'oracle.ps1'
 Assert-LocalPath $oraclePath $false
 . $oraclePath
-$scenario = Read-Json (Join-Path $PSScriptRoot 'scenario.json')
+$scenarioPath = Join-Path $PSScriptRoot 'scenario.json'
 $projectRoot = [IO.Directory]::GetParent($PSScriptRoot).Parent.FullName
 
 function Get-StateFiles {
@@ -479,19 +494,29 @@ function Get-AggregateOutcome([string]$Observation, [bool]$AttributionPartial) {
     return 'observed'
 }
 
+function Get-McpEarliestStatus($TraceReason) {
+    if ($TraceReason) { return 'unverified_incomplete_trace' }
+    return 'verified_in_recorded_requests'
+}
+
 if ($SelfTest) {
-    . (Join-Path $PSScriptRoot 'self-test.ps1')
+    $scenarioFile = Open-LocalRead $scenarioPath
+    try {
+        $scenario = Read-StreamJson $scenarioFile
+        . (Join-Path $PSScriptRoot 'self-test.ps1')
+    } finally { $scenarioFile.Dispose() }
     return
 }
 
 $binaryPins = @{}
+$planFile = $null
+$scenarioFile = $null
 try {
 $null = Get-LocalPathParts $EvidenceRoot
 Assert-PlainDirectory ([IO.Path]::GetDirectoryName($EvidenceRoot.TrimEnd('\', '/')))
 $tempPath = [IO.Path]::GetTempPath()
 Assert-PlainDirectory $tempPath
 
-$states = Get-StateFiles
 if ($Freeze) {
     $build = Read-Json $BuildProvenance
     Assert-Build $build $binaryPins
@@ -501,9 +526,13 @@ if ($Freeze) {
     }
     $dirty = git -C $projectRoot status --porcelain --untracked-files=normal
     if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Freeze requires the reviewed clean checkout' }
+    $scenarioFile = Open-LocalRead $scenarioPath
+    $scenario = Read-StreamJson $scenarioFile
+    $states = Get-StateFiles
     $RunId = [Guid]::NewGuid().ToString('N')
     $plan = [ordered]@{
-        schema = 1; run_id = $RunId; reviewed_commit = $ReviewedSha; build = $build; adapter = Get-Sources; clock_frequency = $frequency
+        schema = 1; run_id = $RunId; reviewed_commit = $ReviewedSha; build = $build
+        adapter = Get-Sources $scenarioFile; clock_frequency = $frequency
         platform = [Runtime.InteropServices.RuntimeInformation]::OSDescription
         architecture = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
         powershell = $PSVersionTable.PSVersion.ToString(); settings = 'isolated empty homes, product defaults'
@@ -512,15 +541,19 @@ if ($Freeze) {
     }
     New-PlainDirectory $EvidenceRoot
     $path = Join-Path $EvidenceRoot 'plan.json'
-    Write-NewJson $path $plan
-    ConvertTo-Json -InputObject @{run_id = $RunId; plan_sha256 = Get-Sha $path} -Compress
+    $planText = ConvertTo-Json -InputObject $plan -Depth 40
+    Write-NewText $path $planText
+    ConvertTo-Json -InputObject @{run_id = $RunId; plan_sha256 = Get-TextSha $planText} -Compress
     return
 }
 
 $planPath = Join-Path $EvidenceRoot 'plan.json'
 Assert-PlainDirectory $EvidenceRoot
-if ((Get-Sha $planPath) -ne $PlanSha256) { throw 'Frozen plan has changed' }
-$plan = Read-Json $planPath
+$planFile = Open-VerifiedFile $planPath $PlanSha256
+$plan = Read-StreamJson $planFile
+$scenarioFile = Open-VerifiedFile $scenarioPath $plan.adapter['scenario.json']
+$scenario = Read-StreamJson $scenarioFile
+$states = Get-StateFiles
 $build = $plan.build
 Assert-Build $build $binaryPins
 if ($plan.run_id -cne $RunId -or $plan.schema -ne 1 -or $plan.reviewed_commit -cne $build.candidate.commit -or
@@ -528,7 +561,8 @@ if ($plan.run_id -cne $RunId -or $plan.schema -ne 1 -or $plan.reviewed_commit -c
     $plan.platform -cne [Runtime.InteropServices.RuntimeInformation]::OSDescription -or
     $plan.architecture -cne [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString() -or
     $plan.powershell -cne $PSVersionTable.PSVersion.ToString() -or
-    (ConvertTo-Json -InputObject (Get-Sources) -Compress) -cne (ConvertTo-Json -InputObject $plan.adapter -Compress)) {
+    (ConvertTo-Json -InputObject (Get-Sources $scenarioFile) -Compress) -cne (ConvertTo-Json -InputObject $plan.adapter -Compress) -or
+    (ConvertTo-Json -InputObject $scenario -Depth 40 -Compress) -cne (ConvertTo-Json -InputObject $plan.configuration -Depth 40 -Compress)) {
     throw 'Frozen run identity, platform or adapter has changed'
 }
 . (Join-Path $PSScriptRoot 'resource-guard.ps1')
@@ -813,6 +847,7 @@ try {
             $receipt.observation_status = 'observed'
             $receipt.status = 'pending_trace_end'
         }
+        if ($receipt.t3) { $receipt.t3_earliest_status = 'pending_trace_end' }
         Write-NewJson (Join-Path $EvidenceRoot "$label-result.json") $receipt
     }
 } catch {
@@ -841,6 +876,7 @@ foreach ($step in $steps) {
         $step.t1_status = $witness.status
         $step.t1_reason = $witness.reason
     }
+    if ($step.t3) { $step.t3_earliest_status = Get-McpEarliestStatus $serverTrace.reason }
     $step.observation_status = $step.status
     if ($step.status -ceq 'observed' -and ($step.candidate_full.trace_reason -or ($step.t0 -and $step.t1_status -cne 'observed'))) {
         $step.status = 'partial'
@@ -862,5 +898,7 @@ Write-NewJson (Join-Path $EvidenceRoot 'observations.json') @{
 }
 if ($overallFailure -or $broken) { exit 1 }
 } finally {
+    if ($scenarioFile) { $scenarioFile.Dispose() }
+    if ($planFile) { $planFile.Dispose() }
     foreach ($pin in $binaryPins.Values) { $pin.Dispose() }
 }
