@@ -523,6 +523,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   TypeScript resolver reads (`ambient_module` symbols, and `reference` symbols), made by the TypeScript module's functions, for files of the four extensions
   only (as before the transition: a `.es6` file has none); they have no parent. A file whose parse fails stores no facts, so none of them; the failed input
   withdraws every proof of the graph (`input_pending`) until it parses.
+  Some invalid declarations produce no parser error. For example, a file-level `const name;` without an initializer can be
+  listed as a `constant` without a `not read (unparsed)` warning.
 - **Two limits of links to a function, in every form it is written in** (TypeScript, JavaScript and, for the second,
   Python): a construction (`new f()`) takes a function of that name as its target whether or not that function can be
   constructed (an arrow, a generator or an `async` function cannot); and `path` follows a call of a generator into its
