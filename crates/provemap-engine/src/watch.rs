@@ -389,6 +389,7 @@ struct Matched {
     first: Option<Stamp>,
     last: Option<Stamp>,
     count: u64,
+    removals: u64,
 }
 
 #[cfg(feature = "index-diagnostics")]
@@ -408,7 +409,7 @@ fn admitted(
     callback: Option<Stamp>,
     received: Option<Stamp>,
     lost: bool,
-    target: Option<usize>,
+    target: Option<(usize, bool)>,
 ) {
     if let (Some(callback), Some(received), Some(now)) = (callback, received, Stamp::now()) {
         let observed = noticed.get_or_insert(Noticed {
@@ -426,11 +427,12 @@ fn admitted(
         observed.admission_ns += now.since_ns(received);
         observed.accepted += u64::from(!lost);
         observed.lost += u64::from(lost);
-        if let Some(index) = target {
+        if let Some((index, removed)) = target {
             let matched = &mut observed.targets[index];
             matched.first = Some(matched.first.map_or(callback, |first| first.min(callback)));
             matched.last = Some(matched.last.map_or(callback, |last| last.max(callback)));
             matched.count += 1;
+            matched.removals += u64::from(removed);
         }
     }
 }
@@ -842,7 +844,10 @@ fn run_feed<E: Extractor>(
                                 && let Signal::Path(rel) | Signal::Removed(rel) = &signal
                             {
                                 let identity = crate::index::path_identity(rel);
-                                matched = targets.iter().position(|target| *target == identity);
+                                matched = targets
+                                    .iter()
+                                    .position(|target| *target == identity)
+                                    .map(|index| (index, matches!(&signal, Signal::Removed(_))));
                             }
                             if signal == Signal::DiscoveryUnavailable {
                                 match ix.discovery_pending() {
@@ -953,6 +958,7 @@ fn run_feed<E: Extractor>(
                 serde_json::json!({
                     "target_index": index,
                     "matched_notifications": matched.count,
+                    "matched_removals": matched.removals,
                     "first_notification_unix_ns": matched.first.filter(|_| trusted).and_then(Stamp::unix_ns),
                     "last_notification_unix_ns": matched.last.filter(|_| trusted).and_then(Stamp::unix_ns),
                 })
@@ -960,6 +966,7 @@ fn run_feed<E: Extractor>(
             trace.finish(serde_json::json!({
                 "outcome": outcome,
                 "periodic": periodic,
+                "trigger": if periodic { "periodic" } else if work.sweep { "watch_sweep" } else { "paths" },
                 "submitted_paths": submitted,
                 "root_watched": coverage.root_watched && coverage.root_available,
                 "first_notification_unix_ns": observed.as_ref().filter(|n| n.accepted > 0 && n.lost == 0).and_then(|n| n.first.unix_ns()),
@@ -967,7 +974,7 @@ fn run_feed<E: Extractor>(
                 "first_callback_to_batch_ns": observed.as_ref().zip(start).map(|(n, start)| start.since_ns(n.first)),
                 "last_callback_to_batch_ns": observed.as_ref().zip(start).map(|(n, start)| start.since_ns(n.last)),
                 "callback_queue_sum_ns": observed.as_ref().map(|n| n.queue_ns),
-                "classify_sum_ns": observed.as_ref().map(|n| n.admission_ns),
+                "admission_sum_ns": observed.as_ref().map(|n| n.admission_ns),
                 "accepted_notifications": observed.as_ref().map_or(0, |n| n.accepted),
                 "loss_notifications": observed.as_ref().map_or(0, |n| n.lost),
                 "selector_status": selector_status,

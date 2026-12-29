@@ -1062,6 +1062,7 @@ mod tests {
             drop(transaction);
             assert!(writer.meta("diag_fixture").unwrap().is_none());
             assert_eq!(writer.graph_version().unwrap(), 0);
+            crate::diagnostics::shutdown();
             return;
         }
 
@@ -1083,10 +1084,12 @@ mod tests {
                     .map(|body| serde_json::from_str(body).unwrap())
             })
             .collect();
-        assert_eq!(records.len(), 1, "{stderr}");
+        assert_eq!(records.len(), 2, "{stderr}");
         assert_eq!(records[0]["event"], "transaction_aborted");
         assert_eq!(records[0]["data"]["autocommit"], true);
         assert_eq!(records[0]["data"]["sqlite_row_changes"], 1);
+        assert_eq!(records[1]["event"], "trace_end");
+        assert_eq!(records[1]["data"]["dropped_records"], 0);
         assert!(!stderr.contains("diag_fixture"));
         assert!(!stderr.contains("private fixture text"));
     }
@@ -1866,7 +1869,9 @@ impl WriteTxn<'_> {
 
     pub(crate) fn finish(mut self) -> Result<()> {
         #[cfg(feature = "index-diagnostics")]
-        return self.finish_inner(None);
+        {
+            self.finish_inner(None)
+        }
         #[cfg(not(feature = "index-diagnostics"))]
         self.finish_inner()
     }
@@ -1882,12 +1887,21 @@ impl WriteTxn<'_> {
             .and_then(|_| graph_pages(self.conn()));
         #[cfg(feature = "index-diagnostics")]
         let before = crate::diagnostics::Stamp::now();
-        index_measure!("sql_commit", self.conn().execute_batch("COMMIT"))?;
+        let committed = self.conn().execute_batch("COMMIT");
         #[cfg(feature = "index-diagnostics")]
         let after = crate::diagnostics::Stamp::now();
+        #[cfg(feature = "index-diagnostics")]
+        let commit_ns = before
+            .zip(after)
+            .map(|(before, after)| after.since_ns(before));
+        #[cfg(feature = "index-diagnostics")]
+        if let Some(ns) = commit_ns {
+            crate::diagnostics::add_time("sql_commit", ns);
+        }
+        committed?;
         self.done = true;
         #[cfg(feature = "index-diagnostics")]
-        if let (Some(trace), Some(before), Some(after)) = (&self.diagnostic, before, after) {
+        if let (Some(trace), Some(after), Some(commit_ns)) = (&self.diagnostic, after, commit_ns) {
             use crate::diagnostics;
             diagnostics::emit(
                 "commit",
@@ -1897,7 +1911,7 @@ impl WriteTxn<'_> {
                     "transaction_id": trace.id,
                     "db_epoch": version.and_then(|(epoch, _)| diagnostics::graph_epoch(epoch)),
                     "graph_version": version.map(|(_, version)| version),
-                    "sql_commit_ns": after.since_ns(before),
+                    "sql_commit_ns": commit_ns,
                     "sqlite_row_changes": self.conn().total_changes().saturating_sub(trace.row_changes),
                     "db_pages_before": trace.pages,
                     "db_pages_after": pages_after,

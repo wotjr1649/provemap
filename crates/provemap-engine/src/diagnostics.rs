@@ -3,22 +3,169 @@
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::{self, Write};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-static EPOCH: OnceLock<Instant> = OnceLock::new();
+const RECORD_CAPACITY: usize = 128;
+const EXIT_DRAIN: Duration = Duration::from_millis(250);
+
+static OUTPUT: OnceLock<Option<Output>> = OnceLock::new();
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub fn enable_from_env() {
     if std::env::var_os("PROVEMAP_INDEX_DIAGNOSTICS").is_some_and(|value| value == "1") {
-        EPOCH.get_or_init(Instant::now);
+        OUTPUT.get_or_init(|| stderr_file().and_then(Output::new).ok());
     }
 }
 
 pub fn enabled() -> bool {
-    EPOCH.get().is_some()
+    output().is_some()
+}
+
+/// Call after the writer and the MCP workers have stopped. A blocked sink cannot delay process exit past EXIT_DRAIN.
+pub fn shutdown() {
+    if let Some(output) = output() {
+        output.finish(EXIT_DRAIN);
+    }
+}
+
+fn output() -> Option<&'static Output> {
+    OUTPUT.get().and_then(Option::as_ref)
+}
+
+#[cfg(windows)]
+fn stderr_file() -> io::Result<File> {
+    use std::os::windows::io::AsHandle;
+    Ok(File::from(io::stderr().as_handle().try_clone_to_owned()?))
+}
+
+#[cfg(unix)]
+fn stderr_file() -> io::Result<File> {
+    use std::os::fd::AsFd;
+    Ok(File::from(io::stderr().as_fd().try_clone_to_owned()?))
+}
+
+struct Record {
+    event: &'static str,
+    stamp: Stamp,
+    fields: Value,
+}
+
+#[derive(Default)]
+struct Control {
+    stopping: AtomicBool,
+    abandoned: AtomicBool,
+    dropped: AtomicU64,
+}
+
+struct Output {
+    records: SyncSender<Option<Record>>,
+    control: Arc<Control>,
+    writer: Mutex<Option<Writer>>,
+}
+
+struct Writer {
+    done: Receiver<()>,
+    thread: JoinHandle<()>,
+}
+
+impl Output {
+    fn new(sink: impl Write + Send + 'static) -> io::Result<Self> {
+        let epoch = Instant::now();
+        let (records, pending) = mpsc::sync_channel(RECORD_CAPACITY);
+        let (done, finished) = mpsc::channel();
+        let control = Arc::new(Control::default());
+        let state = Arc::clone(&control);
+        let thread = thread::Builder::new()
+            .name("provemap-diagnostic-output".into())
+            .spawn(move || {
+                let _ = write_records(sink, epoch, pending, &state);
+                let _ = done.send(());
+            })?;
+        Ok(Self {
+            records,
+            control,
+            writer: Mutex::new(Some(Writer {
+                done: finished,
+                thread,
+            })),
+        })
+    }
+
+    fn send(&self, record: Record) {
+        if !self.control.stopping.load(Ordering::Acquire)
+            && self.records.try_send(Some(record)).is_err()
+        {
+            self.control.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn finish(&self, timeout: Duration) {
+        let writer = self.writer.lock().expect("diagnostic writer lock").take();
+        if let Some(writer) = writer {
+            self.control.stopping.store(true, Ordering::Release);
+            // Wake an idle writer. If its queue is full, it sees stopping after the next write.
+            let _ = self.records.try_send(None);
+            if writer.done.recv_timeout(timeout).is_err() {
+                self.control.abandoned.store(true, Ordering::Release);
+            }
+            if writer.thread.is_finished() {
+                let _ = writer.thread.join();
+            }
+        }
+    }
+}
+
+fn write_records(
+    mut sink: impl Write,
+    epoch: Instant,
+    input: Receiver<Option<Record>>,
+    control: &Control,
+) -> io::Result<()> {
+    fn write(sink: &mut impl Write, epoch: Instant, record: Record) -> io::Result<()> {
+        let body = json!({
+            "schema": 1,
+            "pid": std::process::id(),
+            "event": record.event,
+            "elapsed_ns": record.stamp.instant.saturating_duration_since(epoch).as_nanos() as u64,
+            "unix_ns": record.stamp.unix_ns,
+            "data": record.fields
+        });
+        sink.write_all(format!("provemap-index-diagnostic {body}\n").as_bytes())
+    }
+
+    while let Ok(Some(record)) = input.recv() {
+        if control.abandoned.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        write(&mut sink, epoch, record)?;
+        if control.stopping.load(Ordering::Acquire) {
+            for pending in input.try_iter().flatten() {
+                if control.abandoned.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                write(&mut sink, epoch, pending)?;
+            }
+            break;
+        }
+    }
+    if control.stopping.load(Ordering::Acquire) && !control.abandoned.load(Ordering::Acquire) {
+        write(
+            &mut sink,
+            epoch,
+            Record {
+                event: "trace_end",
+                stamp: Stamp::capture(),
+                fields: json!({"dropped_records": control.dropped.load(Ordering::Relaxed)}),
+            },
+        )?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
@@ -29,13 +176,17 @@ pub struct Stamp {
 
 impl Stamp {
     pub fn now() -> Option<Self> {
-        enabled().then(|| Self {
+        enabled().then(Self::capture)
+    }
+
+    fn capture() -> Self {
+        Self {
             instant: Instant::now(),
             unix_ns: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .ok()
                 .and_then(|d| d.as_nanos().try_into().ok()),
-        })
+        }
     }
 
     pub fn unix_ns(self) -> Option<u64> {
@@ -54,18 +205,21 @@ impl Stamp {
 }
 
 pub fn emit(event: &'static str, stamp: Stamp, fields: Value) {
-    let Some(epoch) = EPOCH.get() else {
-        return;
-    };
-    let record = json!({
-        "schema": 1,
-        "pid": std::process::id(),
-        "event": event,
-        "elapsed_ns": stamp.instant.saturating_duration_since(*epoch).as_nanos() as u64,
-        "unix_ns": stamp.unix_ns,
-        "data": fields
-    });
-    let _ = writeln!(io::stderr().lock(), "provemap-index-diagnostic {record}");
+    if let Some(output) = output() {
+        output.send(Record {
+            event,
+            stamp,
+            fields,
+        });
+    }
+}
+
+pub(crate) fn dispatched<T>(
+    submitted: Option<Instant>,
+    work: impl FnOnce() -> T,
+) -> (T, Option<u64>) {
+    let wait = submitted.map(|at| at.elapsed().as_nanos() as u64);
+    (work(), wait)
 }
 
 pub fn next_id() -> u64 {
@@ -178,5 +332,80 @@ fn add(
                 *table(metrics).entry(name).or_default() += number;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn index_diagnostics_dispatch_stops_at_worker_entry() {
+        let submitted = Instant::now();
+        let (body_entered, wait) = dispatched(Some(submitted), || {
+            let entered = Instant::now();
+            while Instant::now() == entered {
+                std::hint::spin_loop();
+            }
+            entered
+        });
+        assert!(wait.unwrap() as u128 <= body_entered.duration_since(submitted).as_nanos());
+        assert_eq!(dispatched(None, || 7), (7, None));
+    }
+
+    #[test]
+    fn index_diagnostics_queue_reports_drops_while_sink_pauses() {
+        struct PausedSink {
+            gate: Option<(mpsc::Sender<()>, Receiver<()>)>,
+            bytes: Arc<Mutex<Vec<u8>>>,
+        }
+        impl Write for PausedSink {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                if let Some((entered, resume)) = self.gate.take() {
+                    entered.send(()).unwrap();
+                    resume.recv_timeout(Duration::from_secs(2)).unwrap();
+                }
+                self.bytes.lock().unwrap().extend_from_slice(data);
+                Ok(data.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let (at_write, waiting) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let output = Output::new(PausedSink {
+            gate: Some((at_write, resume)),
+            bytes: Arc::clone(&bytes),
+        })
+        .unwrap();
+        let record = || Record {
+            event: "fixture",
+            stamp: Stamp::capture(),
+            fields: json!({}),
+        };
+        output.send(record());
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        for _ in 0..=RECORD_CAPACITY {
+            output.send(record());
+        }
+        assert_eq!(output.control.dropped.load(Ordering::Relaxed), 1);
+        release.send(()).unwrap();
+        output.finish(Duration::from_secs(2));
+        let bytes = bytes.lock().unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(text.lines().count(), RECORD_CAPACITY + 2);
+        let last = text
+            .lines()
+            .last()
+            .unwrap()
+            .strip_prefix("provemap-index-diagnostic ")
+            .unwrap();
+        let terminal: Value = serde_json::from_str(last).unwrap();
+        assert_eq!(terminal["event"], "trace_end");
+        assert_eq!(terminal["data"]["dropped_records"], 1);
     }
 }

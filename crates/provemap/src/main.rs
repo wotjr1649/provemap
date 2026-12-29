@@ -380,7 +380,10 @@ fn run() -> Result<u8> {
     Ok(0)
 }
 fn main() -> ExitCode {
-    match run() {
+    let result = run();
+    #[cfg(feature = "index-diagnostics")]
+    provemap_engine::diagnostics::shutdown();
+    match result {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             if let Some(store::StoreError::Placement(p)) = e.downcast_ref::<store::StoreError>()

@@ -1821,10 +1821,21 @@ impl<E: Extractor> Indexer<E> {
         let all: Vec<_> = index_measure!(
             "parse_extract_batch",
             match pool {
-                Some(pool) => index_measure!(
-                    "extract_pool_wait",
-                    pool.install(|| reads.files.into_par_iter().map(facts).collect())
-                ),
+                Some(pool) => {
+                    let parse = || reads.files.into_par_iter().map(facts).collect();
+                    #[cfg(feature = "index-diagnostics")]
+                    {
+                        let submitted = collect_stats.then(std::time::Instant::now);
+                        let (rows, wait) =
+                            pool.install(|| crate::diagnostics::dispatched(submitted, parse));
+                        if let Some(wait) = wait {
+                            crate::diagnostics::add_time("extract_dispatch_wait", wait);
+                        }
+                        rows
+                    }
+                    #[cfg(not(feature = "index-diagnostics"))]
+                    pool.install(parse)
+                }
                 None => reads.files.into_iter().map(facts).collect(),
             }
         );

@@ -141,6 +141,8 @@ fn index_diagnostics_preserve_cli_status() {
         })
         .collect();
     assert!(traces.iter().all(|record| record["schema"] == 1));
+    assert_eq!(traces.last().unwrap()["event"], "trace_end");
+    assert_eq!(traces.last().unwrap()["data"]["dropped_records"], 0);
     let publication = traces
         .iter()
         .find(|record| {
@@ -306,7 +308,10 @@ fn index_diagnostics_bind_mcp_reply_to_snapshot() {
     );
     assert!(query["data"]["phases_ns"]["mcp_answer_snapshot"].is_u64());
     assert!(call["data"]["phases_ns"]["blocking_worker_wait"].is_u64());
-    drop(on);
+    drop(on.child.stdin.take());
+    let terminal = next_record("trace_end");
+    assert_eq!(terminal["data"]["dropped_records"], 0);
+    assert!(on.child.wait().unwrap().success());
     reader.join().unwrap();
 }
 #[test]
