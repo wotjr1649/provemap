@@ -25,8 +25,8 @@ const PARSE_LIMIT: Duration = Duration::from_secs(10);
 /// At most this many candidate targets are stored; more is `unresolved ambiguous_name` with the count.
 const MAX_CANDIDATES: usize = 10;
 const NONE: u32 = u32::MAX;
-/// The kinds of a binding that holds a value. It is a definition at file level only, and it yields to any other definition
-/// of the same name.
+/// The kinds of a binding that holds a value. One that our own patterns capture is a definition at file level only, and
+/// yields to any other definition of the same name.
 const VALUE_KINDS: [&str; 2] = ["constant", "variable"];
 
 /// What a language adds to the shared adapter: its tables, grammar and versions; [Rules] hold what a tags file cannot say.
@@ -111,7 +111,8 @@ pub trait Rules: Sync {
     fn bound<'t>(&self, name: Node<'t>) -> Vec<Node<'t>> {
         vec![name]
     }
-    /// Whether what a value is bound to inside `node` is a local or a member, so no definition. `parent` is the node around it.
+    /// Whether what a value is bound to inside `node` is a local or a member, so no definition of our own patterns.
+    /// `parent` is the node around it.
     fn holds_locals(&self, _node: Node<'_>, _parent: Option<Node<'_>>) -> bool {
         false
     }
@@ -202,6 +203,8 @@ struct Seen<'t> {
 
 struct Fact<'t> {
     def: bool,
+    /// Captured by a pattern of our own (`Spec::extra`), not by a pinned one.
+    ours: bool,
     suffix: &'static str,
     name: Node<'t>,
     item: Node<'t>,
@@ -246,6 +249,8 @@ impl StaticQuery {
                 if let Some(suffix) = table {
                     facts.push(Fact {
                         def,
+                        // the query is the pinned text, then ours
+                        ours: self.query.start_byte_for_pattern(m.pattern_index) >= spec.tags.len(),
                         suffix,
                         name,
                         item: node,
@@ -357,8 +362,11 @@ impl StaticQuery {
                 .map(|(_, k)| *k)
                 .unwrap()
         };
-        // a value binding goes last, so that it sees whether its name already is a definition: one declaration, one symbol
-        facts.sort_by_key(|f| f.def && VALUE_KINDS.contains(&def_kind(f.suffix)));
+        // A value binding of our own patterns: the filter for locals and the yielding to another definition are for it alone,
+        // so that what the pinned patterns capture stays as they capture it.
+        let binding = |f: &Fact| f.ours && f.def && VALUE_KINDS.contains(&def_kind(f.suffix));
+        // it goes last, so that it sees whether its name already is a definition: one declaration, one symbol
+        facts.sort_by_key(|f| binding(f));
         let damaged = |n: Node| n.has_error() || n.is_error() || n.is_missing();
         let span = |n: Node| Span {
             start: n.start_byte() as u32,
@@ -376,7 +384,7 @@ impl StaticQuery {
             }
             if f.def {
                 let kind = def_kind(f.suffix);
-                let value = VALUE_KINDS.contains(&kind);
+                let value = binding(f);
                 if value && it.in_body {
                     continue;
                 }

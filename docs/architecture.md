@@ -477,8 +477,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   suffix `.err` (`calls.call.err`); with no target it is `unresolved parse_error`, not `no_such_target`. Resolution reads only
   its own partition by name and kind: a qualified site with 1 to 10 targets is `candidate` `receiver_unknown`, an unqualified one
   `short_name` (1) or `ambiguous_name` (2 to 10), more than 10 is `unresolved ambiguous_name` with the count, none is
-  `no_such_target`; decider `py.name` (`go.name`, `java.name`, `js.name`); never `resolved`. A `constant` or `variable` is a symbol at
-  file level only, and a declaration that already is a function or another constant gives that one symbol. Python files are `.py`,
+  `no_such_target`; decider `py.name` (`go.name`, `java.name`, `js.name`); never `resolved`. A `constant` or `variable` of the adapter's
+  own patterns is a symbol at file level only, and a declaration that already is a function or another constant gives that
+  one symbol; what a pinned pattern captures is a symbol wherever it matches. Python files are `.py`,
   `.pyi` and `.pyw`; each name a module-level assignment binds is a `constant`, in an `if`, `try`, `with`, `match` or loop block too and in a
   tuple, list or chained target; a function's locals, a class body's attributes, and the names of a `for`, `with ... as` or augmented
   assignment are none.

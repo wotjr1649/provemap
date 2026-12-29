@@ -2610,6 +2610,60 @@ fn a_go_package_level_var_or_const_is_a_definition() {
     );
 }
 
+/// The filter for locals is for the adapter's own patterns: what a pinned pattern captures stays a definition in a body
+/// too, here an `export` of an assignment that a function holds. A local of each language stays out.
+#[test]
+fn what_a_pinned_pattern_captures_stays_a_definition_in_a_body() {
+    let js = "function pending() {\n  export default cached = 3;\n}\nexport default ordinary = 4;\nfunction f() {\n  const local = 1;\n  var hidden = 2;\n}\n";
+    let (syms, _) = tier1::javascript::extractor()
+        .extract("javascript", "a.js", js)
+        .unwrap();
+    assert_eq!(
+        kinds_and_names(&syms),
+        [
+            "function|pending",
+            "constant|pending.cached",
+            "constant|ordinary",
+            "function|f",
+        ]
+    );
+    let (syms, _) = extract("a.py", "def f():\n    local = 1\n");
+    assert_eq!(kinds_and_names(&syms), ["function|f"]);
+    let (syms, _) = extract_in(&GO, "a.go", "package a\n\nfunc F() {\n\tvar local = 1\n}\n");
+    assert_eq!(kinds_and_names(&syms), ["function|F"]);
+    let (syms, _) = extract_in(
+        &JAVA,
+        "A.java",
+        "class A {\n    void m() {\n        int local = 1;\n    }\n}\n",
+    );
+    assert_eq!(kinds_and_names(&syms), ["class|A", "method|A.m"]);
+
+    // stored, and found by the name
+    use provemap_engine::confine::Root;
+    use provemap_engine::fresh::Freshness;
+    use provemap_engine::query::answer::{self, Cache, View};
+    let (root, data) = build("pinned_in_a_body", &[("a.js", js)]);
+    assert_eq!(
+        rows(
+            &data,
+            "SELECT kind, qualified_name FROM symbols WHERE name = 'cached' AND kind = 'constant'"
+        ),
+        [["constant", "pending.cached"]]
+    );
+    let root = Root::new(&root).unwrap();
+    let cache = Cache::default();
+    let text = Reader::open(&data)
+        .unwrap()
+        .read(|c| {
+            let seen = Freshness::default();
+            answer::answer(c, &root, &cache, "pending.cached", View::Uses, &seen)
+        })
+        .unwrap()
+        .value
+        .text;
+    assert!(text.contains("\ncached  constant  a.js:2\n"), "{text}");
+}
+
 #[test]
 fn a_java_enum_or_record_is_a_definition_at_the_top_and_nested() {
     // no field, no enum constant, no record component; a type declared in a body is one as a local class is, with its

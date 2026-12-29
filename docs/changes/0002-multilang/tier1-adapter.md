@@ -74,9 +74,10 @@ such a file keeps the label, has no symbols and shows the language's tier in `st
    a language's rules say otherwise) and `Site` (`span` = the `@name` node, whatever node the pattern's `@reference` capture
    marks, so a call whose capture is its argument list in Java and JavaScript and a whole class in C# has one span meaning;
    `name`, `qualifier`). Duplicates differ by the store's ordinal. Output order is `(start byte, kind)`. One definition match
-   can give several symbols (step 5's `bound`). A `constant` or `variable` inside a node that
-   `holds_locals` names gives none; and a `constant` or `variable` match gives none for a name node that another definition
-   match already names, so that one declaration gives one symbol.
+   can give several symbols (step 5's `bound`). A `constant` or `variable` match of an `EXTRA_QUERY` pattern (told by
+   the index of its pattern) gives none inside a node that `holds_locals` names, and none for a name node that another
+   definition match already names, so that one declaration gives one symbol. Both rules are for those matches alone: what a
+   pinned pattern captures is stored wherever it matches, an `export` of an assignment inside a function among them.
 
 **Site and edge kinds.** The site kind is `<edge kind>.<suffix>` (`calls.call`, `calls.send`, `type_ref.class`,
 `implements.implementation`, `extends.class` where a language's rows say so), the existing `references.any` convention, so
