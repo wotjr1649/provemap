@@ -19,8 +19,10 @@ use rusqlite::Connection;
 
 /// Bump whenever the facts the Rust extractor stores for the same bytes change (architecture §2, engine identity).
 pub const EXTRACTOR_VERSION: u32 = 6;
-/// Bump whenever the edge the Rust binder gives the same graph changes.
-pub const RESOLVER_VERSION: u32 = 1;
+/// Bump whenever Rust resolution or invalidation can leave different stored edges for the same tree.
+pub const RESOLVER_VERSION: u32 = 2;
+
+pub(crate) use invalidate::module_paths_changed;
 
 pub struct Rust;
 

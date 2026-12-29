@@ -361,9 +361,9 @@ fn members_of<E: Extractor>(extractor: &E) -> Vec<&dyn Extractor> {
 }
 
 /// The extractors of one graph, one per partition (language): mixed indexing. A path belongs to the first member, by
-/// name, that claims it; extraction, resolution and invalidation of a path go to its owner only. Constructing a
-/// `Dispatch` is what turns mixed indexing on; the indexer records the member names as `meta.partitions` and
-/// refuses a graph built by another set.
+/// name, that claims it. Extraction and resolution of sites go to their owner. Invalidation also follows the
+/// inputs each partition reads. Constructing a `Dispatch` turns mixed indexing on; the indexer records the member
+/// names as `meta.partitions` and refuses a graph built by another set.
 pub struct Dispatch {
     members: Vec<Arc<dyn Extractor + Send>>,
     /// Per member, in the same order: the paths the other members own.
@@ -1996,6 +1996,8 @@ impl<E: Extractor> Indexer<E> {
         let conn = tx.conn();
         let members = members_of(&self.extractor);
         let owner = |p: &str| self.extractor.owner(p);
+        let rust_module_paths_changed =
+            rules.paths && !proof_changed && crate::rust::module_paths_changed(conn, &files)?;
         let mut sites: BTreeMap<SiteKey, SiteRow> = BTreeMap::new();
         if members.iter().any(|m| m.name() == "markdown") && !proof_changed && !paths.is_empty() {
             // Reach conditional uses as well as proven ones. Rule 6 alone misses absent targets.
@@ -2017,8 +2019,8 @@ impl<E: Extractor> Indexer<E> {
                 }
             }
             // Rust proof reads both module declarations and the presence of competing module files.
-            let rust_context = (rules.names
-                && changed.iter().any(|d| owner(&d.key.path) == Some("rust")))
+            let rust_context = rust_module_paths_changed
+                || (rules.names && changed.iter().any(|d| owner(&d.key.path) == Some("rust")))
                 || (rules.paths && files.iter().any(|p| owner(p) == Some("rust")));
             let mut docs = BTreeMap::new();
             load_sites(
@@ -2051,12 +2053,14 @@ impl<E: Extractor> Indexer<E> {
                 &mut sites,
             )?;
         }
-        // Each partition is reached by what changed in its own files and inputs only.
         for m in &members {
             let name = m.name();
             let (mine, mine_files) = partition_scope(&owner, *m, rules.shares, &changed, &files);
             let (_, mine_reread) = partition_scope(&owner, *m, rules.shares, &[], &reread);
-            let mut reach = Reach::default();
+            let mut reach = Reach {
+                every: name == "rust" && rust_module_paths_changed,
+                ..Reach::default()
+            };
             let some = !mine.is_empty() || !mine_files.is_empty() || !mine_reread.is_empty();
             if rules.inputs
                 && (inputs_changed.contains(name)

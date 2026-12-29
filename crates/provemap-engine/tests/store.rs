@@ -565,7 +565,7 @@ fn a_damaged_schema_page_is_replaced_once_readers_let_go() {
 const IDENTITY: &str = "schema=8
 detector=1
 extractor.rust=6
-resolver.rust=1
+resolver.rust=2
 extractor.typescript=4
 resolver.typescript=4
 extractor.go=2
