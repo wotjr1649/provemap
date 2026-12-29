@@ -265,11 +265,13 @@ On a commit the set of reference sites to re-resolve is the union of:
    their `extends` reach; `package.json`): an input is added or removed, or one of its symbols changes. Those symbols hold
    all that resolution reads of it (an input that cannot be read or is too large to hold has none), so an edit that
    leaves them as they were, such as a `package.json` description or a `Cargo.toml` comment, reaches nothing by this rule;
-5. sites whose looked-up path refers to a file that was added, removed or renamed (TypeScript relative imports, Rust
-   `mod x;`, Markdown links and paths; compared case-insensitively), sites whose `#anchor` points into a document whose
-   anchor set changed, and `path:line` sites into a file whose line count changed. For Rust, any `.rs` file added or
-   removed (renames included), any changed `mod` declaration or any changed module file `#![cfg]` reaches every site
-   (shortcut). For TypeScript, any file added or removed reaches every site (shortcut: rule 5 at its widest);
+5. sites whose looked-up path refers to a file that was added, removed or renamed (TypeScript relative imports,
+   Rust `mod x;`, Markdown links and paths), sites whose `#anchor` points into a document whose anchor set changed, and
+   `path:line` sites into a file whose line count changed. For Rust, any `.rs` file added or removed (renames included),
+   any file addition or removal that exactly matches a stored module path, any changed `mod` declaration or any changed
+   module file `#![cfg]` reaches every Rust site (shortcut). The module-path check uses the spelling the Rust resolver reads.
+   Its file events also reach Rust path mentions in Markdown. For TypeScript, any file added or removed reaches every site
+   (shortcut: rule 5 at its widest);
 6. sites whose edge or candidate set targets a symbol key defined in a changed file (for Rust also a `macro_rules!`
    definition's order among same-name definitions between two `mod x;` declarations, which no row holds: it decides
    only which definition is picked and whether others are shadowed, never whether one is picked, so the edge always
@@ -279,12 +281,12 @@ The differential test (§11) is the proof that this set is sufficient; a mutatio
 test fails, the rule is widened, never the test.
 
 - **Per partition (mixed indexing).** When the indexer has several extractors (`index::Dispatch`: one per partition, the
-  language id of §5), each rule is evaluated for each partition on its own inputs. Fixed owners are ordered by name, followed by Markdown. Within code partitions, a changed symbol or file feeds only its owner's rules 3 and 5. A resolution input (rule 4)
+  language id of §5), each rule is evaluated for each partition on its own inputs. Fixed owners are ordered by name, followed by Markdown. Within code partitions, a changed symbol or file feeds its owner's rules 3 and 5, with the exceptions below. A resolution input (rule 4)
   reaches the sites of its owner, and the sites rules 1 to 6 load are read with the partition's `language` predicate
   (rule 2 matches names among its own sites only). The owner of a deleted or renamed path is the one that owned it
   before. A file added or removed by discovery (an ignore edit that admits or drops a `.rs` file) reaches the owner of
   that file by rule 5 as an add or a remove does; ignore files themselves are TypeScript inputs, so an edit that changes
-  no file's admission reaches only TypeScript. A file that no partition owns is a file event for every partition (a path-only file may be what a module specifier names); a file another partition owns is not. **Proof view.** A resolver whose proofs read which paths exist (TypeScript's `IndexFs`: exact paths for `extends` and extension probing, file versus directory, the directories above files, spelling and case) treats every path that another partition owns as unknown: it may exist, and is never read as present or absent. `owner(path)` is a pure function of the path, so the rule holds for a path the index lacks as well as for one it holds; such files are left out of the view's file and directory sets, a directory known only through them is not known, and on Windows a spelling that differs only in case is unknown too. Every consumer of the view reads unknown as no proof (`cfg_unknown`, an unread config), so the rule cannot create a `resolved` relation. A file of another language therefore cannot change a TypeScript answer by being added, removed, renamed or edited, and its events reach only its owner, with one exception: a path another member owns that a member's proofs read as an ordinary file, and whose changes reach it, is *shared* (`Extractor::shares(path)`, default false; true for TypeScript on every path the detector gives JavaScript, which the `javascript` member owns: the four extensions `.js`, `.jsx`, `.mjs`, `.cjs` in any case, and `.es6`, `.jsm` and the like, so that an import of one stays as it was before the transition). `shares(p)` implies that another member owns `p` (a test). A shared path is not foreign to the member (the `Foreign` predicate of its proof view), and `partition_scope` keeps for a member the changed symbols and files of the paths it owns or shares, so `Dispatch::importers`, `Dispatch::path_dependents`, the update loop and the rule-2 name set reach TypeScript from a changed JavaScript file as they did when TypeScript owned it (the invalidator mutation test switches this off and must fail a seed). In a graph of TypeScript alone every file no TypeScript rule owns is path-only and stays visible, so its answers do not change. The Rust resolver reads the presence of paths only for `mod` files it names (`.rs`, `mod.rs`), all of them Rust-owned, so it needs no such rule; this is not a cross-language rule (§7). A change of `.git/info/exclude` text reaches every partition. Rule 6 also reaches document sites from their stored targets. What the O-5 gate (§13) withdraws stays engine-wide: a failed
+  no file's admission reaches only TypeScript. A file that no partition owns is a file event for every partition (a path-only file may be what a module specifier names); a file another partition owns is ordinarily sent only to its owner. **Proof view.** A resolver whose proofs read which paths exist (TypeScript's `IndexFs`: exact paths for `extends` and extension probing, file versus directory, the directories above files, spelling and case) treats every path that another partition owns as unknown: it may exist, and is never read as present or absent. `owner(path)` is a pure function of the path, so the rule holds for a path the index lacks as well as for one it holds; such files are left out of the view's file and directory sets, a directory known only through them is not known, and on Windows a spelling that differs only in case is unknown too. Every consumer of the view reads unknown as no proof (`cfg_unknown`, an unread config), so the rule cannot create a `resolved` relation. A file of another language therefore cannot change a TypeScript answer by being added, removed, renamed or edited, and its events reach only its owner, with one exception: a path another member owns that a member's proofs read as an ordinary file, and whose changes reach it, is *shared* (`Extractor::shares(path)`, default false; true for TypeScript on every path the detector gives JavaScript, which the `javascript` member owns: the four extensions `.js`, `.jsx`, `.mjs`, `.cjs` in any case, and `.es6`, `.jsm` and the like, so that an import of one stays as it was before the transition). `shares(p)` implies that another member owns `p` (a test). A shared path is not foreign to the member (the `Foreign` predicate of its proof view), and `partition_scope` keeps for a member the changed symbols and files of the paths it owns or shares, so `Dispatch::importers`, `Dispatch::path_dependents`, the update loop and the rule-2 name set reach TypeScript from a changed JavaScript file as they did when TypeScript owned it (the invalidator mutation test switches this off and must fail a seed). In a graph of TypeScript alone every file no TypeScript rule owns is path-only and stays visible, so its answers do not change. The Rust resolver checks the presence of paths named by Rust `mod` declarations. A `#[path]` can name a file of any owner or extension, so rule 5 checks these file events even for paths that partition scoping would otherwise omit. Rust still reads only Rust symbol facts. A change of `.git/info/exclude` text reaches every partition. Rule 6 also reaches document sites from their stored targets. What the O-5 gate (§13) withdraws stays engine-wide: a failed
   input of any partition makes every edge of every partition `input_pending`. A report counts the re-resolved sites
   by partition (`resolved_by_partition`; the counts sum to `resolved`), including attempts that produce no edge.
   Document rules also reach sites by changed names and paths across partitions. They check both relative and
@@ -427,7 +429,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   creation path as before. This meets only a database at a path the engine id
   did not choose (a hand-copied or low-level one), since a changed identity names another directory.
 - **Derived cache:** the database is rebuildable from the files. A different engine id uses a different directory
-  (§2), so no migration exists; a corrupt database is deleted and rebuilt with a new `db_epoch`. This reset applies
+  (§2), so no migration exists. Rust resolver version 2 selects a fresh cache because earlier incremental builds could
+  retain stale Rust and Markdown edges after an explicit module file appeared or disappeared.
+  A corrupt database is deleted and rebuilt with a new `db_epoch`. This reset applies
   only to an engine directory §2 admitted: it holds nothing but `owner.record`, `writer.lock`, `graph.db` with
   its `-wal`, `-shm` and `-journal` files, and the reset marker `graph.db.reset`.
 
@@ -455,13 +459,13 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   side inputs the `javascript` partition stores for it, `ambient_module` and `reference` symbols (`jspath`, `jstypes`, `jsspec`), through
   `language IN ('typescript', 'javascript')` in three statements (`ambient()`, the foreign references, `may_augment`), for those two kinds only, to withhold proofs; the
   scan test lists the exception, and no TypeScript edge targets a JavaScript symbol. Its global-name lookup reads `typescript` only, so a
-  `.js` `declare module "x"` is not a candidate for a global `x` (owner decision 2026-12-18). Path existence in `files` is the one language-neutral
-  read, and only of paths no other partition owns: a path another partition owns is unknown to a proof that reads path presence
-  (§3, "Proof view"), so a site that probes one is not proven in a mixed graph, while the same site in a TypeScript-only graph,
-  where a `.rs` file is a path-only file, sees it as an ordinary file. Markdown has explicit read access to Rust, TypeScript and Tier 1 (Go, Java, JavaScript, Python) definitions
-  for document mentions. The reverse direction is unavailable. A test scans
-  the resolver modules and fails on a statement that names `symbols` or `sites` without the predicate; behavioural tests index two
-  languages together and require every site to get in the mixed graph the edge it gets in its language's graph alone, except where it probes a path another partition owns, where the mixed graph withholds the proof.
+  `.js` `declare module "x"` is not a candidate for a global `x` (owner decision 2026-12-18). Path existence in `files` is
+  language-neutral. TypeScript treats a foreign path as unknown (§3, "Proof view"), while a TypeScript-only graph treats a
+  `.rs` file as an ordinary path-only file. Rust tests exact path presence for `mod` declarations, including an explicit
+  `#[path]` that names a file another partition owns. That file contributes only its presence to Rust resolution.
+  Markdown has explicit read access to Rust, TypeScript and Tier 1 (Go, Java, JavaScript, Python) definitions for document
+  mentions. A test scans the resolver modules and fails on a statement that names `symbols` or `sites` without the predicate.
+  Behavioural tests compare the edges of mixed and single-language graphs, including the TypeScript rules for foreign paths.
 - **Mixed indexing dispatches by owner.** `Dispatch` sends extraction and resolution of a path to the member that owns it, a
   resolution input to its owner, `walk_input` to any member, and resets every member's cache. It scans the ancestors of the
   root for `node_modules` when any member asks to (`ancestor_packages`), and each member reads its own part of what the

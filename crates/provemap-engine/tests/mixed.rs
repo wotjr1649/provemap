@@ -754,6 +754,187 @@ fn equals_full(_ix: &mut Indexer<Dispatch>, base: &Path, root: &Path, data: &Pat
     );
 }
 
+fn assert_module_edge(graph: &str, path: &str, decider: &str, module: Option<&str>) {
+    let pref = format!("edge\t\"{path}\"\t");
+    let edges: Vec<_> = graph.lines().filter(|row| row.starts_with(&pref)).collect();
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    let fields: Vec<_> = edges[0].split('\t').collect();
+    assert_eq!(fields[7], format!("{decider:?}"));
+    let (status, reason, targets) = match module {
+        Some(name) => (
+            "\"resolved\"",
+            "null",
+            json!([["src/lib.rs", "mod", name, 0]]),
+        ),
+        None => ("\"unresolved\"", "\"no_such_target\"", json!([])),
+    };
+    assert_eq!(
+        (fields[5], fields[6], fields[9]),
+        (status, reason, targets.to_string().as_str())
+    );
+}
+
+fn explicit_rust_module_path(case: &str, files: &[(&str, &str)], site_path: &str, decider: &str) {
+    let base = tmp(case);
+    let (root, data) = (base.join("root"), base.join("data"));
+    for (path, text) in files {
+        put(&root, path, text);
+    }
+    let dispatch = provemap_engine::markdown::mixed;
+    assert_eq!(dispatch().owner("src/m"), None);
+    let mut ix = open(&root, &data, dispatch());
+    ix.sweep().unwrap();
+
+    let check = |step: &str, module: Option<&str>| {
+        let full = full_dump_of(&root, &base, dispatch());
+        assert_module_edge(&full, site_path, decider, module);
+        assert_eq!(
+            dump_of(&data),
+            full,
+            "{step}: incremental differs from full"
+        );
+    };
+    check("missing", None);
+
+    put(&root, "src/m", "// empty module\n");
+    ix.update(&["src/m".into()]).unwrap();
+    check("add explicit path", Some("m"));
+
+    std::fs::rename(root.join("src/m"), root.join("src/other")).unwrap();
+    ix.update(&["src/m".into(), "src/other".into()]).unwrap();
+    check("rename away", None);
+
+    std::fs::rename(root.join("src/other"), root.join("src/m")).unwrap();
+    ix.update(&["src/other".into(), "src/m".into()]).unwrap();
+    check("rename back", Some("m"));
+
+    put(
+        &root,
+        "src/m.rs",
+        "// conventional name, not the explicit path\n",
+    );
+    ix.update(&["src/m.rs".into()]).unwrap();
+    check("add conventional name alongside explicit path", Some("m"));
+
+    std::fs::remove_file(root.join("src/m")).unwrap();
+    ix.update(&["src/m".into()]).unwrap();
+    check(
+        "delete explicit path with conventional file still present",
+        None,
+    );
+
+    put(&root, "src/M", "// different spelling\n");
+    let report = ix.update(&["src/M".into()]).unwrap();
+    assert_eq!(report.resolved, 0, "{report:?}");
+    check("wrong case", None);
+
+    std::fs::rename(root.join("src/M"), root.join("src/other")).unwrap();
+    std::fs::rename(root.join("src/other"), root.join("src/m")).unwrap();
+    ix.update(&["src/M".into(), "src/m".into()]).unwrap();
+    check("rename to matching case", Some("m"));
+}
+
+#[test]
+fn explicit_rust_module_path_reaches_rust_imports() {
+    explicit_rust_module_path(
+        "explicit_rust_path_rust",
+        &[(
+            "src/lib.rs",
+            "#[path = \"m\"] mod m;\nuse crate::m as alias;\n",
+        )],
+        "src/lib.rs",
+        "rust.path",
+    );
+}
+
+#[test]
+fn explicit_rust_module_path_reaches_markdown_code() {
+    explicit_rust_module_path(
+        "explicit_rust_path_markdown",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+            ),
+            ("src/lib.rs", "#[path = \"m\"] pub mod m;\n"),
+            ("guide.md", "`demo::m`\n"),
+        ],
+        "guide.md",
+        "md.mention",
+    );
+}
+
+#[test]
+fn explicit_rust_module_path_in_another_partition_shadows_a_glob() {
+    let dispatch = provemap_engine::markdown::mixed;
+    for (path, owner) in [("m.ts", "typescript"), ("m.md", "markdown")] {
+        let base = tmp(&format!("explicit_rust_path_owned_by_{owner}"));
+        let (root, data) = (base.join("root"), base.join("data"));
+        put(
+            &root,
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        put(
+            &root,
+            "src/lib.rs",
+            format!(
+                "#[path = \"../inputs/{path}\"] pub mod m;\npub mod fallback {{ pub mod m {{}} }}\npub use crate::fallback::*;\nmod client;\n"
+            ),
+        );
+        put(&root, "src/client.rs", "use crate::m as alias;\n");
+        put(&root, "guide.md", "`demo::m`\n");
+        let target = format!("inputs/{path}");
+        assert_eq!(dispatch().owner(&target), Some(owner));
+        let mut ix = open(&root, &data, dispatch());
+        ix.sweep().unwrap();
+
+        let check = |step: &str, module: Option<&str>| {
+            let full = full_dump_of(&root, &base, dispatch());
+            assert_module_edge(&full, "src/client.rs", "rust.path", module);
+            assert_module_edge(&full, "guide.md", "md.mention", module);
+            assert_eq!(dump_of(&data), full, "{owner}: {step}");
+        };
+        check("before the explicit path exists", Some("fallback::m"));
+
+        // The explicit module shadows the glob, but the other partition supplies no Rust module key.
+        put(&root, &target, "// empty module\n");
+        ix.update(std::slice::from_ref(&target)).unwrap();
+        check("explicit path shadows the glob", None);
+
+        let unrelated = format!("inputs/other.{}", path.rsplit_once('.').unwrap().1);
+        std::fs::rename(root.join(&target), root.join(&unrelated)).unwrap();
+        ix.update(&[target.clone(), unrelated.clone()]).unwrap();
+        check(
+            "renaming explicit path restores the glob",
+            Some("fallback::m"),
+        );
+
+        std::fs::rename(root.join(&unrelated), root.join(&target)).unwrap();
+        ix.update(&[unrelated.clone(), target.clone()]).unwrap();
+        check("renaming back shadows the glob", None);
+
+        std::fs::remove_file(root.join(&target)).unwrap();
+        ix.update(std::slice::from_ref(&target)).unwrap();
+        check(
+            "deleting explicit path restores the glob",
+            Some("fallback::m"),
+        );
+
+        put(&root, &unrelated, "// unrelated file\n");
+        let report = ix.update(&[unrelated]).unwrap();
+        assert!(
+            !report.resolved_by_partition.contains_key("rust"),
+            "{report:?}"
+        );
+        assert!(
+            !report.resolved_by_partition.contains_key("markdown"),
+            "{report:?}"
+        );
+        check("add unrelated foreign file", Some("fallback::m"));
+    }
+}
+
 #[test]
 fn dispatch_owner_is_deterministic() {
     let reversed = Dispatch::new(vec![Box::new(TypeScript::default()), Box::new(Rust)]);

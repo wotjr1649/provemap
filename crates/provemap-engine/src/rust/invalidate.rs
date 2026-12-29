@@ -55,6 +55,25 @@ pub(super) fn path_dependents(changed: &[SymbolChange], files: &[String]) -> Rea
     }
 }
 
+/// A module declaration can name any indexed file, including one owned by another partition.
+pub(crate) fn module_paths_changed(conn: &Connection, files: &[String]) -> store::Result<bool> {
+    if files.is_empty() {
+        return Ok(false);
+    }
+    let files: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    let mut stmt = conn.prepare_cached(
+        "SELECT signature FROM symbols WHERE language = 'rust' AND kind = 'mod' AND signature IS NOT NULL",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let signature: String = row.get(0)?;
+        if signature.split('|').any(|path| files.contains(path)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether a `use` with this target path may bind a module, crate, package or enum: its last segment is `self`,
 /// `super` or `crate`, names no symbol of the graph (an extern crate or module), or names such a symbol or another
 /// binding.
