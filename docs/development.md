@@ -246,8 +246,9 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   and `test-rest` (spec B11 measures wall time, so jobs that run side by side count once). `test-heavy` runs the
   integration-test targets named in the script's `$heavy` list (`conformance_mixed_seeded`,
   `conformance_mixed_tier1_seeded`, `conformance_matrix`, `conformance_matrix_tier1`, `conformance_matrix_mixed`,
-  `differential`, `conformance_seeded`: the slowest by CI time, balanced against the rest; the matrix and mixed seeded
-  tests are split into binaries of at most four CPU-bound tests, which cargo runs one after another); `test-rest` runs
+  `differential`, `conformance_seeded`: the engine's seeded, matrix and differential tests, which are not the slowest
+  targets, so the halves need not finish together; the matrix and mixed seeded tests are split into binaries of at most
+  four CPU-bound tests, which cargo runs one after another); `test-rest` runs
   every other test target, the unit tests of the library and the binaries, and the doc tests, computed from `cargo
   metadata`, so a new test target runs in `test-rest` and cannot be left out. Both halves use `--workspace --locked` and
   then apply the 60-second report to their own log. `test-rest` also runs `scripts/run-tests.ps1 -Verify`, which lists
@@ -291,17 +292,20 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   summary lists each job's queue and run seconds. The person merging reads the completed run's total from the API (`gh
   api repos/wotjr1649/provemap/actions/runs/<id>/jobs?filter=all`: earliest required `started_at` to the `ci` job's
   `completed_at`) and records it in the pull request, also when it is over 600 s. A run is never re-run for time.
-- **Cache.** Cargo's registry index and cache, the git database and `target` are restored by `actions/cache/restore` on
-  every run and saved by `actions/cache/save` only on a push to `main` (never by a pull request) and only when the key
-  was not found (`questions` saves none: it restores what the `differential` leg of `eval` saves); keys name the job
-  group, the runner image and the hash of `rust-toolchain.toml`, `Cargo.lock` and `.cargo/config.toml`. Cargo checks its own fingerprints, and every command still runs on a hit. The first run of a
-  new workflow is cold; the budget is judged on cold runs.
+- **Cache.** Cargo's registry index and cache, the git database and `target` (the test jobs: `target/debug` only) are
+  restored by `actions/cache/restore` on every run and saved by `actions/cache/save` only on a push to `main` (never by
+  a pull request) and only when the key was not found (`questions` saves none: it restores what the `differential` leg of
+  `eval` saves); keys name the job group, the runner image and the hash of `rust-toolchain.toml`, `Cargo.lock` and
+  `.cargo/config.toml`. Of build results the test cache holds those of external dependencies only: `target/tmp`, where
+  tests leave files, is outside its paths, and before its save `test-rest` runs `cargo clean -p` for the three workspace
+  packages; when that fails it saves nothing and the job's result is unchanged. Cargo checks its own fingerprints, and
+  every command still runs on a hit. The first run of a new workflow is cold; the budget is judged on cold runs.
 - **cargo-deny** is installed from the official release asset recorded in "Tools", verified against the pinned SHA-256
   before it is extracted; there is no fallback to another version or source. A new version follows the 7-day rule and
   records its digest.
 - **Nightly.** `.github/workflows/nightly.yml` (daily and on `workflow_dispatch`, on `windows-2025`, 60-minute limit) runs
-  `cargo test --release --locked --workspace -- --ignored`. Its failures block the next merge through the gate in "Review
-  and merge".
+  `cargo test --release --locked --workspace -- --ignored`; it restores and saves no cache. Its failures block the next
+  merge through the gate in "Review and merge".
 
 ## Test tiers
 
@@ -372,7 +376,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap:test/windows` | PR | same | same | S7 synthetic product runs with private temporary settings and local data, B6, A4(b) and A9 protocol coverage | Windows only |
 | `provemap-eval:bin/provemap-eval` | PR | same | same | evaluation tooling; the committed goldens match `eval/goldens/SHA256SUMS`; the allow-list validator (Markdown language, history pairs, cross-entry rules, `corpora/history_tests.rs`); `fetch --pin` and `history-replay` in process (`history/tests.rs`: planning refusals before any network call, staged retrieval with an exclusive target claim, the private replay root, limits, failure injection through seams, exact output grammar; 0002 S6A.2, synthetic inputs only); the test-only integrity checks of the P7 heading reference (`heading_reference.rs`, 0002 S6, P7) | tests that need a real directory link make a junction, which needs no privilege |
 | `provemap-eval:test/a1_exit` | PR | same | same | 0001 A1 command exit code and kept mismatches; a fixture root is a new directory even when an earlier process left one of a reused name | |
-| `provemap-eval:test/corpus_roles` | PR | same | same | held-out fetch refusals (legacy and Markdown) and the load refusal of history on a held-out corpus (through `fetch` only); language and role guards of the evaluation commands (golden, a1, edit-cost, differential, freshness session), legacy and Markdown, `fetch` of a development Markdown corpus is not refused and not tested here; the `golden-typescript` check of every id before tsc starts; the inventory of CLI commands (it proves command names only, not behaviour); `fetch --pin` and `history-replay` refuse before any fetch (every pin of the list has a local tree, so a regressed guard stops at the offline digest check); `--pin` and `--alt` exclude each other; the TypeScript mutation run exits non-zero when a must-fail rule switch fails no seed; offline, on synthetic lists (0002 S6A.1, S6A.2) | launches only the built `provemap-eval`, with absent absolute tool paths |
+| `provemap-eval:test/corpus_roles` | PR | same | same | held-out fetch refusals (legacy and Markdown) and the load refusal of history on a held-out corpus (through `fetch` only); language and role guards of the evaluation commands (golden, a1, differential), legacy and Markdown, `fetch` of a development Markdown corpus is not refused and not tested here; the `golden-typescript` check of every id before tsc starts; the inventory of CLI commands (it proves command names only, not behaviour); `fetch --pin` and `history-replay` refuse before any fetch (every pin of the list has a local tree, so a regressed guard stops at the offline digest check); `--pin` and `--alt` exclude each other; the TypeScript mutation run exits non-zero when a must-fail rule switch fails no seed; offline, on synthetic lists (0002 S6A.1, S6A.2) | launches only the built `provemap-eval`, with absent absolute tool paths |
 | `provemap-eval:test/history_replay` | PR | same | same | `fetch --pin` and `history-replay` as users run them: a cache holding a tree for every pin, so no row can reach the network; exact stdout, exit codes and file-system effects of refusals, replays, kept roots and failures; the fixture-name look-up (0002 S6A.2) | Windows-only cases included; launches only the built `provemap-eval`, with a cleared environment |
 | `a2-rust` | PR | same | job `eval`, leg `differential`: `provemap-eval differential-rust rust-crawdad --seeds 50` | 0001 A2 on the Rust extractor; 0002 B4 (Rust, 50 seeds) | release build and fetched corpus |
 | `a2-rust-mutation` | PR | same | job `eval`, leg `mutation`: `provemap-eval differential-rust rust-crawdad --mutation --seeds 100` | 0001 A2 invalidator mutation test; 0002 B4 | |
@@ -586,58 +590,10 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
 - `cargo run -p provemap-eval --locked --release -- differential-rust <id> [--seeds N] [--first S] [--jobs N]
   [--mutation [--rule R] [--verbose]]` runs spec A2 on a scratch copy in the system temporary directory (held-out
   corpora are refused); a failure prints the seed, its operations, the first dump difference and the kept scratch path.
-  `edit-cost-rust <id> [--name new] [--reps N]` prints the edit fan-out and commit times of definitions with that name.
 - `cargo run -p provemap-eval --locked --release -- differential-typescript <id> [--seeds N] [--first S] [--jobs N]
   [--mutation [--rule R] [--verbose]]` is the same for a fetched TypeScript development corpus (spec B4; held-out and
   non-TypeScript corpora are refused): its operations are text edits of source, resolution-input and ignore files and
   need no parser; with `--mutation` the run checks the TypeScript column of the matrix of architecture §11.
-- `cargo run -p provemap-eval --locked --release -- freshness session <id>... --out <dir> --provemap <exe>
-  --codegraph-pkg <dir> --graphify-venv <dir> [--setting default|min-wait] [--cycles 10] [--exclude tool:language:kind]
-  [--tools ...] [--settle 5]` runs the freshness comparison (`archive/pre-0003:docs/changes/0001-poc/plan.md`, "Freshness comparison (D-029)") on
-  fresh copies of fetched development corpora (held-out corpora are refused) under `--out`, a new directory outside any
-  git work tree; `freshness probe [--reps 3]` runs the same changes on a small TypeScript tree and a small Rust tree it
-  generates, with no exclusions, to settle them. It is built in release because provemap's answers are read in its own
-  process. Every tool process starts from condition 5's environment, with the speed sessions' `PATH`
-  (`C:\Windows\System32;C:\Windows;C:\Program Files\nodejs`; the tools are started by full path) and a fresh home
-  outside its copy as its working directory, and a `pwsh` sampler outside the measured tree records each tree's
-  processes, peak working set and listening ports about once a second, then stops the tree. `--provemap` is a
-  throwaway program, not committed, built in release as an example of `provemap-engine` from a `git archive` of the
-  measured commit: `<exe> <tree> <data dir> <rust|typescript>` indexes the tree, runs the engine's watcher until stdin
-  closes, and appends every raw `notify` event to `<data dir>/../events.jsonl`; the harness reads its store through
-  `store::Reader`. It writes `changes.jsonl` (one line per change), `runs.jsonl` (one per tool start) and
-  `summary.txt` (medians per corpus and kind, and the faster competitor's median over provemap's, report only).
-  Its readings of the plan:
-  - Changes go to the directory of the first file of the language in path order, among the files provemap indexes,
-    whose directories every compared tool indexes: a file under a directory starting with `.` or named in CodeGraph's
-    or graphify's ignore lists is passed over. Each run's line in `runs.jsonl` gives the directory, the file that chose
-    it and, if the first file was passed over, that file and why.
-  - The five files of five-file are added together, untimed, and all of them must be reflected before the timed save.
-  - The one-second pause also comes before an excluded change.
-  - A set-up that is not reflected within 60 s is recorded as that kind failing, and the tool is restarted.
-  - Output from graphify that says "Rebuild failed" (or that a rebuild exceeded its limit, or a Python thread died)
-    counts as its watching stopped: the change fails and graphify is restarted.
-  - provemap's initial-index time runs from its process start to its "indexed" line, since one process indexes and
-    then watches.
-  - The harness's own file operations (writing, renaming and deleting the files it generates, copying the corpus) are
-    retried every 10 ms for up to 2 s while they fail with a sharing or lock violation (Windows errors 32 and 33, a tool
-    holding the file open without sharing it), and t0 is taken when the operation finally succeeds; each change's
-    `fs_retries` counts the retries. An operation still failing then is recorded as a `harness-failed` change, which
-    voids a session, and the tool is restarted as after a failed change. During a tool's start (the copy, or the
-    warm-up's write or delete) it ends that tool's run on that corpus with the end `harness-failed`, and it voids a
-    session too. When any harness failure occurred, `summary.txt` says `VOID: harness failure` and lists them; it
-    also lists every run that ended before its last cycle, with why.
-  - A five-file change whose timed save was reflected stays ok when the removal of its five files is not reflected
-    within 60 s; the removal is recorded in the change's `cleanup` field, the tool is restarted, and `summary.txt`
-    counts such removals per corpus and tool.
-  - A corpus and kind has no verdict (`no verdict` in `summary.txt`, never a ratio over the other tools) when
-    provemap or a compared tool (selected, and not excluded for that language and kind) has no ok change there.
-  - `--out` must lie under `%LOCALAPPDATA%\provemap-eval\` (condition 6) and outside any git work tree; the command
-    stops when git cannot be started for that check.
-  - Once a tool attempt has stopped and its samplers report none of its processes left, the harness copies the `*.log`
-    files of its home (up to 16 MiB each) into the attempt's `home-logs` directory and deletes the home (its `HOME`,
-    `TEMP`, `APPDATA` and `LOCALAPPDATA`), with the same sharing-violation retries. Its line in `runs.jsonl` records
-    the logs copied and whether the home was deleted; a home that was not deleted is listed in `summary.txt`.
-  The operator takes condition 7's snapshots before and after every probe and session run.
 - Nothing is installed in TypeScript corpora (owner decision, `archive/pre-0003:docs/changes/0001-poc/status.md` Log 2026-12-05): the oracle and
   provemap read the fetched tree only, and imports of packages get no answer in the corpus.
 - T-SQL corpora are deployed only to a fresh SQL Server LocalDB instance that is deleted afterwards. A batch is

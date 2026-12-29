@@ -127,11 +127,7 @@ impl Fixture {
         let mut a: Vec<String> = command.split(' ').map(s).collect();
         a.extend(ids.iter().map(|i| s(i)));
         match command {
-            "fetch"
-            | "history-replay"
-            | "edit-cost-rust"
-            | "differential-rust"
-            | "differential-typescript" => {}
+            "fetch" | "history-replay" | "differential-rust" | "differential-typescript" => {}
             "a1-rust" | "a1-typescript" => a.extend(with_kinds),
             "golden-rust" => {
                 a.extend([
@@ -153,7 +149,6 @@ impl Fixture {
                 ]);
                 a.extend(with_kinds);
             }
-            "freshness session" => a.extend([s("--out"), self.path("never-created")]),
             other => panic!("no argument set for {other}"),
         }
         a.extend(common);
@@ -218,11 +213,6 @@ const RUST_ONLY: &[Row] = &[
         "a1-rust",
         "{} is not a rust corpus",
         "{} is held out: it is evaluated only at P9 with the owner's approval (spec A1)",
-    ),
-    (
-        "edit-cost-rust",
-        "{} is held out or not a Rust corpus",
-        "{} is held out or not a Rust corpus",
     ),
     (
         "differential-rust",
@@ -308,24 +298,6 @@ fn old_guards_still_refuse_legacy_corpora() {
         fx.refuses(command, "legacy.toml", &["nope"], "nope is not listed");
     }
     fx.refuses(
-        "freshness session",
-        "legacy.toml",
-        &["rust-held"],
-        "rust-held is held out: the freshness comparison uses development corpora only",
-    );
-    fx.refuses(
-        "freshness session",
-        "legacy.toml",
-        &["sql-dev"],
-        "the freshness comparison covers Rust and TypeScript, not tsql",
-    );
-    fx.refuses(
-        "freshness session",
-        "legacy.toml",
-        &["nope"],
-        "nope is not listed",
-    );
-    fx.refuses(
         "a1-rust",
         "legacy.toml",
         &["rust-dev", "rust-dev"],
@@ -351,18 +323,6 @@ fn markdown_corpora_meet_the_same_guards() {
             &text(held, "markdown-held"),
         );
     }
-    fx.refuses(
-        "freshness session",
-        "markdown.toml",
-        &["markdown-held"],
-        "markdown-held is held out: the freshness comparison uses development corpora only",
-    );
-    fx.refuses(
-        "freshness session",
-        "markdown.toml",
-        &["markdown-docs"],
-        "the freshness comparison covers Rust and TypeScript, not markdown",
-    );
     fx.finish();
 }
 
@@ -453,8 +413,7 @@ fn every_command_is_classified() {
         ])
         .collect();
     // `questions` and `cost` read the trees their question files name, by local clone, and no pin of the corpus list.
-    let exempt_top =
-        ["cost", "fetch-candidate", "freshness", "help", "questions"].map(String::from);
+    let exempt_top = ["cost", "fetch-candidate", "help", "questions"].map(String::from);
     let want: BTreeSet<String> = covered_top.iter().cloned().chain(exempt_top).collect();
     assert_eq!(
         names(&["--help"]),
@@ -473,15 +432,6 @@ fn every_command_is_classified() {
         assert_eq!(out.status.code(), Some(2), "accepted input override {arg}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("unexpected argument"));
     }
-    let want_nested: BTreeSet<String> = ["session", "probe", "help"]
-        .map(String::from)
-        .into_iter()
-        .collect();
-    assert_eq!(
-        names(&["freshness", "--help"]),
-        want_nested,
-        "an unclassified freshness command"
-    );
     fx.finish();
 }
 

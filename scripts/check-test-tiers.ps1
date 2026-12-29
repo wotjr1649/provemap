@@ -1,7 +1,7 @@
 # Fails unless the "Test tiers" table in docs/development.md has one row for every Cargo test target of the workspace and
 # every #[ignore] test, no row for anything else, and a tier and a criterion on every row. It proves that the inventory is
 # covered; it never authorises moving a test or gate to another tier (docs/development.md, "Test tiers"). CI runs it in the
-# `test` job; run it locally the same way:
+# `test-rest` job; run it locally the same way:
 #   pwsh -NoProfile -File scripts/check-test-tiers.ps1
 # -Doc names another file holding the table (used to check this script against a changed copy).
 param([string]$Doc = 'docs/development.md')
