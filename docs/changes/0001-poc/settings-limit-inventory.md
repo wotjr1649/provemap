@@ -2,8 +2,9 @@
 
 Status: **proposed key names and classifications, not approved settings**, 2026-12-09. Companion to
 the queue/O-8/O-10 proposal (`archive/pre-0003:docs/changes/0001-poc/queue-o8-o10-proposal.md`). Baseline is production source `fae3334`; the later
-`740abf7` change affects only a test fixture. Allowed ranges and the exact approved-record revision remain open.
-No key below is implemented or read from an owner file by this inventory.
+`740abf7` change affects only a test fixture. Allowed ranges and the exact approved-record revision were open then.
+Settings are implemented since (#61; `docs/STATUS.md`, O-10): `crates/provemap-engine/src/settings.rs` and architecture
+§8 hold what is in force.
 
 Source paths below are relative to `crates/provemap-engine/src/`. Graph keys participate in proposed identity;
 tuning and answer keys do not. A shared current constant is not silently treated as independent knobs: splitting

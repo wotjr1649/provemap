@@ -1,7 +1,8 @@
 # Architecture
 
-This document owns provemap's components and contracts. The approved proof-of-concept records in
-[docs/changes/0001-poc](changes/0001-poc/) cite it; a behaviour change updates it in the same pull request.
+This document owns provemap's components and contracts; a behaviour change updates it in the same pull request. The
+change in force is [0003](changes/0003-redesign/status.md). T-SQL text below that is marked *not built* is design; no
+product code has it.
 
 ## 1. Overview
 
@@ -19,8 +20,10 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
   - `serve [--root <dir>]`: MCP server on stdio.
   - `index [--root <dir>] [--full]`: build or update the graph and exit.
   - `status [--root <dir>]`: print the status object as JSON.
+  - `explore <query> [--view <view>] [--changed <paths>...] [--root <dir>]`: answer from the graph in plain text (§8, §14).
   - `hook <event> [--root <dir>]`: host hook entry points (§9).
   - `host-config codex`: print the Codex configuration snippet (never writes host files).
+  - `settings-schema`: print the editor schema of the settings file without opening a repository (§8).
 - A development-only binary, `provemap-eval`, runs oracle comparisons, the differential test and latency
   measurements. It is not shipped and is not a product crate.
 - **Root resolution:** `--root` if given (it need not contain `.git`); otherwise the nearest ancestor of the working
@@ -173,7 +176,7 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
    content hash is the truth. When a file with several hard links is read under one name, its other names inside the
    root are read too; a change made only through a name that no event or walk reaches (outside the root, or ignored:
    §4 drops events for ignored paths) is found when an admitted name's size or mtime changes, or by a sweep that hashes every file.
-3. **Parse** with the limits in §10: tree-sitter for Rust, TypeScript/TSX, T-SQL and the Tier 1 languages Go, Java, JavaScript and Python (§7); comrak for Markdown.
+3. **Parse** with the limits in §10: tree-sitter for Rust, TypeScript/TSX and the Tier 1 languages Go, Java, JavaScript and Python (§7); comrak for Markdown. T-SQL is not parsed (not built).
 4. **Extract facts per file:** definitions, reference sites, imports, document links and heading anchors. Extraction is
    a pure function of the file bytes, the file path and the extractor version. Files that fail to parse keep the facts
    found outside error ranges, identically in full and incremental builds.
@@ -433,15 +436,15 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **Status:** `resolved` (the decider's rule chain proves a unique target), `candidate` (a target set of 1–10 that is
   not proven), `unresolved` (no target, with a reason). More than 10 possible targets is `unresolved` with
   `ambiguous_name` and the count; for TypeScript members matched by name only (`receiver_unknown`) the bound is 6.
-- **Decider:** the rule set that decided, for example `rust.path`, `ts.import`, `tsql.name`, `py.name`, `go.name`, `java.name`, `js.name`, `md.link`. Precision is
+- **Decider:** the rule set that decided, for example `rust.path`, `ts.import`, `py.name`, `go.name`, `java.name`, `js.name`, `md.link` (`tsql.name`: not built). Precision is
   reported per decider.
 - **Reason codes** (fixed list, extended only with an architecture change): `parse_error`, `receiver_unknown`,
   `ambiguous_name`, `ambiguous_schema`, `no_such_target`, `external`, `dynamic_arg`, `dynamic_sql_literal`,
   `dynamic_sql_variable`, `macro_unexpanded`, `cfg_unknown`, `short_name`, `missing_file`, `missing_anchor`,
   `case_mismatch`, `outside_root`, `line_out_of_range`, `unsupported_encoding`, `not_extracted` (a Markdown `path#Name` into a
   file of a Tier 1 language that has no symbol of that name: the extractor may not have produced it, D-043).
-- **Kinds:** `imports`, `calls`, `references`, `type_ref`, `implements`, `extends`; T-SQL `proc_call`, `table_read`,
-  `table_write` (compared with the catalog together as `table_use`), `view_use`, `function_call`; documents
+- **Kinds:** `imports`, `calls`, `references`, `type_ref`, `implements`, `extends`; T-SQL (not built: no product code writes them) `proc_call`,
+  `table_read`, `table_write` (compared with the catalog together as `table_use`), `view_use`, `function_call`; documents
   `doc_link`, `doc_file`, `doc_symbol`. Containment is a symbol attribute (parent key), not an edge.
 
 ## 7. Language rules
@@ -832,14 +835,14 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     1. Text that is not syntactically valid TypeScript or JavaScript as tsc 7.0.2's syntactic diagnostics judge it,
        JSDoc included as under `checkJs` (a clause without `from`, TS1005; a merge-conflict marker, TS1185), names no
        module the specifier search above does not find.
-- **T-SQL** (tree-sitter-mssql, `tree-check`): definitions of procedures, functions, triggers, tables, views and types;
+- **T-SQL** (**not built**; design for step 5 of change 0003; tree-sitter-mssql, `tree-check`): definitions of procedures, functions, triggers, tables, views and types;
   sites from `EXEC`, `FROM`/`JOIN`, DML targets and function invocations. CTE names, temporary tables and table
   variables are not catalog objects. Unqualified names resolve under `dbo` and are `candidate` (`ambiguous_schema`)
   when several schemas define them; names qualified with another database or server are `unresolved` (`external`).
   Literal dynamic SQL (`EXEC('…')`, `sp_executesql N'…'`) is parsed through `tree-check::dynamic_sql` with its offset
   map and yields `candidate` edges (`dynamic_sql_literal`); SQL that concatenates any non-literal piece is `unresolved`
   (`dynamic_sql_variable`).
-- **TypeScript → T-SQL** (decider `ts.sql`, kinds `proc_call`, `table_read`, `table_write`): a receiver is *proven*
+- **TypeScript → T-SQL** (**not built**; design; decider `ts.sql`, kinds `proc_call`, `table_read`, `table_write`): a receiver is *proven*
   when the call's receiver chain starts at an identifier bound in the same file to an `import` or `require` of the
   `mssql` or `tedious` package (a bare specifier that matches no file in the root and no tsconfig `paths` entry), or to a `const` initialised by `new` or by a call on a proven receiver (for example
   `const pool = new sql.ConnectionPool(cfg)`, `const req = pool.request()`), and every method in the chain is a known builder method
@@ -859,7 +862,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     root;
   - `<source path>#<Name>` where the path has an indexed source extension (including those of Tier 1 languages; a Tier 1 target
     is at most `candidate`, and a name missing from an indexed Tier 1 file is `unresolved` `not_extracted`, which `drift` does not list);
-  - a T-SQL `schema.object` whose schema is `dbo` or is created in the indexed T-SQL;
+  - a T-SQL `schema.object` whose schema is `dbo` (no SQL definitions are indexed, so it is `unresolved`
+    `no_such_target`; schemas created in indexed T-SQL: not built);
   - `name()` when at least one indexed symbol has that name.
 
   A mention whose target is one symbol is `resolved` only for a Rust path whose first segment names a crate defined
@@ -877,9 +881,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   never interpreted. Heading anchors come from an in-house GitHub-compatible slugger pinned by a golden corpus of
   synthetic headings rendered by GitHub, including Korean. Code comments citing documents, decision-record
   `Supersedes:` lines and fenced examples are deferred.
-  The S6 dispatcher includes Rust, TypeScript and Markdown. The Rust binder resolves crate-qualified document
-  paths from the recognized library root, preserving its proof limitations. No SQL definitions are inferred before
-  S9. `markdown::drift` reads the current transaction in document and byte order and returns only the five
+  The mixed dispatcher (`markdown::mixed`) holds seven partitions: Rust, Go, Java, JavaScript, Python, TypeScript and
+  Markdown. The Rust binder resolves crate-qualified document paths from the recognized library root, preserving its
+  proof limitations. No SQL definitions are inferred (T-SQL is not built). `markdown::drift` reads the current transaction in document and byte order and returns only the five
   reasons listed in §8. Inactive sites, ambiguity and temporary proof withdrawal do not raise alarms.
 
 ## 8. MCP surface
@@ -1060,7 +1064,8 @@ lines are escaped as in §10, and source follows a line number, so repository te
   item 12 of the S4 decisions), and rule 6 is asserted silent (another rule covers it). The conformance fixture lane carries
   the same rule 5 witness (the `shadow-extends-target` mutation of the TypeScript fixture); on that fixture rule 2 is
   asserted silent.
-- **Oracle comparison** and **latency:** contracts in [docs/changes/0001-poc/spec.md](changes/0001-poc/spec.md).
+- **Oracle comparison:** contract in [docs/changes/0001-poc/spec.md](changes/0001-poc/spec.md), "Oracle contract".
+  **Latency** and other cost limits: [change 0003's spec](changes/0003-redesign/spec.md), G5 (D-050).
   Development A1 commands return nonzero when any applicable quality gate fails, after printing the report and
   writing requested mismatch output. Duplicate corpus IDs are rejected before evaluation. The separately reported
   uncovered-site diagnostic is outside all A1 metrics, including the whole-language aggregate.

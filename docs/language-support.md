@@ -1,8 +1,9 @@
-# Language support in the S7 Windows build
+# Language support
 
-The [mixed dispatcher](../crates/provemap-engine/src/markdown/mod.rs) registers seven graph partitions.
-The 0001 dependency pins (`archive/pre-0003:docs/changes/0001-poc/plan.md`) name three grammar repositories; the Go and Python grammars are registry crates and the Java and JavaScript grammars are the owner forks `wotjr1649/tree-sitter-java` and `wotjr1649/tree-sitter-javascript`, each pinned in `Cargo.toml`.
-Only Rust and TypeScript/TSX are in both lists.
+The [mixed dispatcher](../crates/provemap-engine/src/markdown/mod.rs) registers seven graph partitions: Rust, Go, Java,
+JavaScript, Python, TypeScript/TSX and Markdown. The Rust, TypeScript, T-SQL, Java and JavaScript grammars come from the
+owner's repositories and the Go and Python grammars are registry crates, each pinned in [Cargo.toml](../Cargo.toml).
+T-SQL has a pinned grammar and no partition.
 
 | Language family | Current behaviour | Parser pinned by this build | Version evidence and limits |
 |---|---|---|---|
@@ -27,8 +28,9 @@ and [language rules](architecture.md#7-language-rules).
 ## Version boundaries
 
 - [Cargo.toml](../Cargo.toml) and [Cargo.lock](../Cargo.lock) select the Rust library `tree-sitter` 0.27.2.
-  The three pinned grammar revisions each declare `tree-sitter-cli` 0.27.2 for their own development.
-  The product uses compiled grammars and does not invoke that CLI.
+  Five grammar repositories are pinned by git revision. For their own development they declare `tree-sitter-cli`
+  0.27.2 (Rust, T-SQL, Java) or 0.27.3 (TypeScript, JavaScript). The product uses compiled grammars and does not invoke
+  that CLI.
 - [rust-toolchain.toml](../rust-toolchain.toml) pins the compiler for building provemap. Extractor and
   resolver numbers in `components` version the stored graph semantics. Neither identifies the source language release.
 - When updating a parser, check its pinned revision, verify the impacted language fixtures and compare

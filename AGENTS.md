@@ -7,13 +7,18 @@ These rules hold for every change to provemap; other documents may add detail bu
   `docs/architecture.md`: components and contracts, updated in the pull request that changes behaviour.
   `docs/decisions.md`: a `proposed` entry is not binding. `docs/development.md`: commands, review, merge, CI, corpora.
 - `docs/changes/<id>/`: one folder per change, `status.md` its handoff. Work on the one whose Stage is not `done` (ask
-  the owner if unclear), update it when you stop, and set `done` only when the owner accepts. A task outside any change
-  records its proof in the pull-request description.
+  the owner if unclear), update it when you stop (replace what is out of date, append no log), and set `done` only when
+  the owner accepts. A folder without `status.md` is closed. A task outside any change records its proof in the
+  pull-request description. `approval.json` holds the digest of `intent.md`, `plan.md` and `spec.md`: after editing one,
+  the owner approves the new digest.
+- Unless your task is to draw or score them, open no unseen question file, `--detail` file or folder that holds them
+  (0003 spec, "The unseen questions").
 
 ## Product
 - **Correct before complete**: the evidence level must be right, not only proofs count. Until change 0003 replaces the
   states, a relation is `resolved` only when a rule proves a unique target; otherwise it is `candidate` with the target
-  set or `unresolved` with a reason code. A wrong link becomes a failing regression test before it is fixed.
+  set or `unresolved` with a reason code. A wrong link becomes a failing regression test before it is fixed. Answers
+  already show 0003's evidence levels (`docs/architecture.md`, section 14); the stored states stay until its step 2.
 - **Incremental equals full**: a graph updated incrementally must equal a full rebuild of the same files.
 - **Local only at run time**: the product makes no network calls, sends no telemetry, checks no updates and calls no
   LLM; it downloads no grammar and loads no plugin a repository supplies. Tools used as oracles run only during development.
@@ -63,9 +68,9 @@ These rules hold for every change to provemap; other documents may add detail bu
   `Cargo.toml`, `Cargo.lock`, build scripts, `plugin/`, `scripts/`, any `AGENTS.md` or `CLAUDE.md`, `.claude/`,
   `.codex/`, `.mcp.json`, `LICENSE`, `NOTICE`, `docs/development.md`, `eval/corpora.toml`,
   approval entries in `docs/STATUS.md` or a `status.md`, and **gates**, wherever they are: goldens, expected answers,
-  limits, and the code that runs and scores them. That includes `eval/goldens/`, `eval/fixtures/`, `eval/kinds.toml`,
-  the gate commands of `provemap-eval`, the limits in a change's `spec.md`, and the equality checks in
-  `crates/provemap-engine/tests/`: the seeded and matrix lanes (`conformance_*seeded.rs`, `conformance_matrix*.rs`),
+  limits, and the code that runs and scores them. That includes `eval/goldens/`, `eval/fixtures/`, `eval/questions/`,
+  `eval/kinds.toml`, the gate commands of `provemap-eval`, the limits in a change's `spec.md`, and the equality checks
+  in `crates/provemap-engine/tests/`: the seeded and matrix lanes (`conformance_*seeded.rs`, `conformance_matrix*.rs`),
   `conformance/b5.rs`, and the operations, seeds and `MustFail` tables they use from `conformance/`. Other documents,
   evaluation code and tests, `conformance_rows.rs` and `conformance/rows.rs` among them, need none: a pinned value in an
   ordinary test is not a gate, though no test is loosened to make it pass.

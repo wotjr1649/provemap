@@ -1,14 +1,14 @@
 # 0002-multilang — Tier 1 shared adapter contract (Python first)
 
-Status: **proposed design, revision 2 (after independent review of revision 1), not an approved record.** Part of
+Status: **implemented design, revision 2 (after independent review of revision 1), not an approved record.** Part of
 revision 5 (owner approval of 2026-12-17; proposal SHA-256 `84a45b0b…0326fbc`). Revised on 2026-12-18 with the owner's
 approval (`status.md` Log): the wording of §1 (Spec rows, the `Rules` hooks) and the `java` row of §3; and on 2026-12-18, again with the
 owner's approval (`status.md` Log), §3 "JavaScript ownership transition" steps 2 and 3 (the side inputs are emitted for the four extensions
-only; `shares` covers every path the detector gives JavaScript). Design only: no product code, no
-dependency added. Base: `main` at `7841bcd` (`Extractor::tier`, `meta.partitions`, the S5-4 store guard, the
-conformance runner and the owner's F1 rule for TypeScript exist there).
-Expected answers below are derived from the upstream query text and grammar documentation and have **not been run**;
-the first fixture run that disagrees with a row is a defect in this contract, fixed by revising it, never by editing
+only; `shares` covers every path the detector gives JavaScript). Written before the product code, which is in
+`crates/provemap-engine/src/tier1/`; base: `main` at `7841bcd` (`Extractor::tier`, `meta.partitions`,
+the S5-4 store guard, the conformance runner and the owner's F1 rule for TypeScript exist there).
+Expected answers below are derived from the upstream query text and grammar documentation and had **not been run** when
+written; the first fixture run that disagrees with a row is a defect in this contract, fixed by revising it, never by editing
 the expected row to match the output. Rows that depend on how the grammar recovers from an error are written as
 invariants plus a tree precondition the test checks first.
 
