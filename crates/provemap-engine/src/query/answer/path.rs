@@ -306,8 +306,9 @@ fn others(
 }
 
 /// Kinds whose sites are those of the definitions inside them: what a call of one runs is only what it owns.
-const HOLDERS: [&str; 9] = [
+const HOLDERS: [&str; 10] = [
     "class",
+    "record",
     "struct",
     "interface",
     "enum",

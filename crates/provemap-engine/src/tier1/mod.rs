@@ -11,7 +11,7 @@ use crate::index::{Extracted, Extraction, ExtractionError, Extractor, SiteRow};
 use crate::model::{Edge, EdgeKind, Reason, Site, Span, Status, Symbol, SymbolKey};
 use crate::store;
 use rusqlite::Connection;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator};
 
@@ -25,6 +25,9 @@ const PARSE_LIMIT: Duration = Duration::from_secs(10);
 /// At most this many candidate targets are stored; more is `unresolved ambiguous_name` with the count.
 const MAX_CANDIDATES: usize = 10;
 const NONE: u32 = u32::MAX;
+/// The kinds of a binding that holds a value. One that our own patterns capture is a definition at file level only, and
+/// yields to any other definition of the same name.
+const VALUE_KINDS: [&str; 2] = ["constant", "variable"];
 
 /// What a language adds to the shared adapter: its tables, grammar and versions; [Rules] hold what a tags file cannot say.
 pub struct Spec {
@@ -102,6 +105,16 @@ pub trait Rules: Sync {
         text: &'t str,
     ) -> Option<&'t str> {
         text.get(name.byte_range())
+    }
+    /// The names a definition's captured `@name` node binds: the node itself, or the names inside a pattern
+    /// (`var { a, b } = …`, `x, y = …`), which a query cannot follow down.
+    fn bound<'t>(&self, name: Node<'t>) -> Vec<Node<'t>> {
+        vec![name]
+    }
+    /// Whether what a value is bound to inside `node` is a local or a member, so no definition of our own patterns.
+    /// `parent` is the node around it.
+    fn holds_locals(&self, _node: Node<'_>, _parent: Option<Node<'_>>) -> bool {
+        false
     }
     /// What every top-level qualified name of the file starts with (a Java package).
     fn prefix(&self, _root: Node<'_>, _text: &str) -> Option<String> {
@@ -183,11 +196,15 @@ struct Seen<'t> {
     own: u32,
     /// An ERROR is one of the node's ancestors.
     in_error: bool,
+    /// One of the node's ancestors holds locals.
+    in_body: bool,
     parent: Option<Node<'t>>,
 }
 
 struct Fact<'t> {
     def: bool,
+    /// Captured by a pattern of our own (`Spec::extra`), not by a pinned one.
+    ours: bool,
     suffix: &'static str,
     name: Node<'t>,
     item: Node<'t>,
@@ -232,6 +249,8 @@ impl StaticQuery {
                 if let Some(suffix) = table {
                     facts.push(Fact {
                         def,
+                        // the query is the pinned text, then ours
+                        ours: self.query.start_byte_for_pattern(m.pattern_index) >= spec.tags.len(),
                         suffix,
                         name,
                         item: node,
@@ -260,14 +279,16 @@ impl StaticQuery {
             }
         };
         let mut file_marked = false;
-        let mut stack: Vec<(u32, bool, Node)> = vec![]; // (scope, in error, node) of the ancestors
+        let mut stack: Vec<(u32, bool, bool, Node)> = vec![]; // (scope, in error, in a body, node) of the ancestors
         let mut walker = root.walk();
         let mut descend = true;
         loop {
             let node = walker.node();
             if descend {
-                let (scope, in_error) = stack.last().map_or((NONE, false), |(s, e, _)| (*s, *e));
-                let parent = stack.last().map(|(_, _, n)| *n);
+                let (scope, in_error, in_body) = stack
+                    .last()
+                    .map_or((NONE, false, false), |(s, e, b, _)| (*s, *e, *b));
+                let parent = stack.last().map(|(_, _, _, n)| *n);
                 if node.is_error() || node.is_missing() {
                     match scope {
                         NONE => file_marked = true,
@@ -299,6 +320,7 @@ impl StaticQuery {
                             enclosing: scope,
                             own,
                             in_error,
+                            in_body,
                             parent,
                         },
                     );
@@ -306,6 +328,7 @@ impl StaticQuery {
                 stack.push((
                     if own == NONE { scope } else { own },
                     in_error || node.is_error(),
+                    in_body || spec.rules.holds_locals(node, parent),
                     node,
                 ));
                 if walker.goto_first_child() {
@@ -332,55 +355,80 @@ impl StaticQuery {
             scopes[i].chain_marked = scopes[i].marked || inherited;
         }
         // 3. facts: dropped when an ERROR is an ancestor of the name or the name itself is damaged
+        let def_kind = |suffix: &str| {
+            spec.defs
+                .iter()
+                .find(|(s, _)| *s == suffix)
+                .map(|(_, k)| *k)
+                .unwrap()
+        };
+        // A value binding of our own patterns: the filter for locals and the yielding to another definition are for it alone,
+        // so that what the pinned patterns capture stays as they capture it.
+        let binding = |f: &Fact| f.ours && f.def && VALUE_KINDS.contains(&def_kind(f.suffix));
+        // it goes last, so that it sees whether its name already is a definition: one declaration, one symbol
+        facts.sort_by_key(|f| binding(f));
+        let damaged = |n: Node| n.has_error() || n.is_error() || n.is_missing();
+        let span = |n: Node| Span {
+            start: n.start_byte() as u32,
+            end: n.end_byte() as u32,
+        };
+        let mut defined: HashSet<usize> = HashSet::new(); // the name nodes that have a symbol
         let mut symbols: Vec<(Symbol, u32, u32)> = vec![]; // symbol, own scope, enclosing scope
         let mut sites: Vec<Site> = vec![];
         for f in &facts {
             let (Some(n), Some(it)) = (seen.get(&f.name.id()), seen.get(&f.item.id())) else {
                 continue;
             };
-            if n.in_error || f.name.has_error() || f.name.is_error() || f.name.is_missing() {
+            if n.in_error {
                 continue;
             }
-            let Some(name) = spec.rules.name(f.name, f.def, n.parent, text) else {
-                continue;
-            };
-            let span = |n: Node| Span {
-                start: n.start_byte() as u32,
-                end: n.end_byte() as u32,
-            };
             if f.def {
-                let kind = spec
-                    .defs
-                    .iter()
-                    .find(|(s, _)| *s == f.suffix)
-                    .map(|(_, k)| *k)
-                    .unwrap();
+                let kind = def_kind(f.suffix);
+                let value = binding(f);
+                if value && it.in_body {
+                    continue;
+                }
                 let enclosing = it.enclosing;
-                let qualified_name = match enclosing {
-                    NONE => top(f.item, name),
-                    s => format!("{}.{name}", scopes[s as usize].qualified),
-                };
-                let kind = spec.rules.symbol_kind(
-                    kind,
-                    f.item,
-                    (enclosing != NONE).then(|| scopes[enclosing as usize].node),
-                );
-                symbols.push((
-                    Symbol {
-                        kind: kind.into(),
-                        name: name.into(),
-                        qualified_name,
-                        name_span: span(f.name),
-                        item_span: span(f.item),
-                        signature: None,
-                        visibility: None,
-                        attributes: vec![],
-                        parent: None,
-                    },
-                    it.own,
-                    enclosing,
-                ));
+                for bound in spec.rules.bound(f.name) {
+                    if damaged(bound) || (value && defined.contains(&bound.id())) {
+                        continue;
+                    }
+                    let Some(name) = spec.rules.name(bound, true, n.parent, text) else {
+                        continue;
+                    };
+                    defined.insert(bound.id());
+                    let qualified_name = match enclosing {
+                        NONE => top(f.item, name),
+                        s => format!("{}.{name}", scopes[s as usize].qualified),
+                    };
+                    let kind = spec.rules.symbol_kind(
+                        kind,
+                        f.item,
+                        (enclosing != NONE).then(|| scopes[enclosing as usize].node),
+                    );
+                    symbols.push((
+                        Symbol {
+                            kind: kind.into(),
+                            name: name.into(),
+                            qualified_name,
+                            name_span: span(bound),
+                            item_span: span(f.item),
+                            signature: None,
+                            visibility: None,
+                            attributes: vec![],
+                            parent: None,
+                        },
+                        it.own,
+                        enclosing,
+                    ));
+                }
             } else {
+                if damaged(f.name) {
+                    continue;
+                }
+                let Some(name) = spec.rules.name(f.name, false, n.parent, text) else {
+                    continue;
+                };
                 let (_, first, _) = spec.refs.iter().find(|(s, _, _)| *s == f.suffix).unwrap();
                 // a row of the table must exist for the kind a rule picks
                 let edge_kind = spec

@@ -223,8 +223,8 @@ fn the_pins_and_the_spec_digest_are_bumped_together() {
     const PIN: (&str, &str, &str, u32, u32) = (
         "293fdc02038ee2bf0e2e206711b69c90ac0d413f",
         "6483d7455aa55ab43ed9618da68f67c0c7ea52140d196acf108da61b7df0958f",
-        "3dfaa3d4f241ed6cd5cafeaf38bad651b7d9a2bc9d18a0f408ae04b0c997a7fa",
-        1,
+        "64ec0aa0e71aef2efc68302ec79fd0b1bfa3089aa175a60c3f98da78bf22e72e",
+        2,
         1,
     );
     assert_eq!(SPEC.grammar_commit, PIN.0);
@@ -279,7 +279,8 @@ fn cargo_lock_holds_one_python_grammar_from_the_pinned_source() {
 #[test]
 fn the_compiled_query_has_no_predicate_the_adapter_ignores_wrongly() {
     let q = tier1::python::query();
-    assert_eq!(q.pattern_count(), 4);
+    // the four pinned patterns and the adapter's one
+    assert_eq!(q.pattern_count(), 5);
     for i in 0..q.pattern_count() {
         assert!(q.property_predicates(i).is_empty(), "pattern {i}");
         for p in q.general_predicates(i) {
@@ -759,7 +760,12 @@ fn constructs_outside_the_contract_give_no_row_and_no_edge() {
         .iter()
         .map(|s| format!("{}|{}", s.kind, s.qualified_name))
         .collect();
-    assert_eq!(got, ["class|K"], "{got:?}");
+    // the module-level names of a tuple and of an `if` block are definitions since 2026-12-29
+    assert_eq!(
+        got,
+        ["class|K", "constant|x", "constant|y", "constant|nested"],
+        "{got:?}"
+    );
     let names: Vec<&str> = sites.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         names,
@@ -1298,7 +1304,7 @@ const GO: Lang = Lang {
         "Circle",
         "Circle",
     ),
-    patterns: 11,
+    patterns: 14,
 };
 
 const JAVA: Lang = Lang {
@@ -1340,7 +1346,7 @@ const JAVA: Lang = Lang {
         "Circle",
         "app.Circle",
     ),
-    patterns: 7,
+    patterns: 9,
 };
 
 const NEW_LANGS: [&Lang; 2] = [&GO, &JAVA];
@@ -1454,16 +1460,16 @@ fn the_go_and_java_pins_and_spec_digests_are_bumped_together() {
     const GO_PIN: (&str, &str, &str, u32, u32) = (
         "1547678a9da59885853f5f5cc8a99cc203fa2e2c",
         "144b2b17084b1c575f4bdfed6fc9f64f560cb5fa1972ea5978d73d105f206b5b",
-        "62550dd42da6f05245428b6120806f9ff3f16ad9db6e350245bd0d644cda2fa1",
-        1,
+        "48ee8f9547a18f78e47fb76edb69a228dbb9987588479904cae727000e19cb9a",
+        2,
         1,
     );
     const JAVA_PIN: (&str, &str, &str, u32, u32) = (
         "e4705f1491030829f80bd0792acbe31a2e0d0c2f",
         "3c4bd3266e7f92e8a83bc20bb50117c44a65df89565688999bfbcc0e4d84c297",
-        "f803413ea42ba70f36924a1b7d0d525c0356a1ff86c586421e6e19cc670f1ac9",
-        1,
-        1,
+        "082aaa82c2e7be2fe52589a5b338a3fdca6029dce98beda25079de4af9fed4b0",
+        2,
+        2,
     );
     let components: std::collections::BTreeMap<&str, u32> = provemap_engine::data_dir::COMPONENTS
         .iter()
@@ -1756,17 +1762,18 @@ fn java_names_come_from_the_package_and_every_enclosing_declaration() {
             "method|a.b.Outer.Inner.m",
             "class|a.b.Outer.Inner.m.Local",
             "method|a.b.Outer.Inner.m.Local.n",
+            "enum|a.b.Outer.E",
             "class|a.b.Outer.E.InEnum",
             "interface|a.b.I",
             "method|a.b.I.p",
         ]
     );
-    // the parent is the nearest enclosing declaration that has a symbol (the enum has none)
+    // the parent is the nearest enclosing declaration that has a symbol
     let parent_of = |q: &str| {
         let s = syms.iter().find(|s| s.qualified_name == q).unwrap();
         s.parent.map(|p| syms[p].qualified_name.clone())
     };
-    assert_eq!(parent_of("a.b.Outer.E.InEnum"), Some("a.b.Outer".into()));
+    assert_eq!(parent_of("a.b.Outer.E.InEnum"), Some("a.b.Outer.E".into()));
     assert_eq!(parent_of("a.b.Outer"), None);
     assert_eq!(parent_of("a.b.I.p"), Some("a.b.I".into()));
     // without a package the names start at the outermost class
@@ -1835,9 +1842,16 @@ fn a_java_permits_list_gives_no_implements_site() {
 fn go_and_java_constructs_outside_the_contract_give_no_row_and_no_edge() {
     let go = "package a\n\nimport \"fmt\"\n\nvar v = 1\nconst c = 2\n\ntype K struct {\n\tfield Other\n}\n\ntype Al = Other\n\ntype I interface {\n\tM()\n}\n\nfunc f() {\n\tg := func() {}\n\tg()\n\tf()()\n\tfns[0]()\n\tgo h()\n\tdefer k()\n}\n";
     let (syms, sites) = extract_in(&GO, "a.go", go);
+    // package-level `var` and `const` are definitions since 2026-12-29
     assert_eq!(
         kinds_and_names(&syms),
-        ["struct|K", "interface|I", "function|f"]
+        [
+            "variable|v",
+            "constant|c",
+            "struct|K",
+            "interface|I",
+            "function|f"
+        ]
     );
     let names: Vec<&str> = sites.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
@@ -1847,7 +1861,11 @@ fn go_and_java_constructs_outside_the_contract_give_no_row_and_no_edge() {
     );
     let java = "package a;\n\nenum Color { RED }\n\nrecord P(int x) {}\n\nclass K {\n    int field;\n\n    K() {}\n\n    void m() {\n        new a.B();\n        new Gen<String>();\n        List<String> xs = null;\n        xs.size();\n    }\n}\n";
     let (syms, sites) = extract_in(&JAVA, "K.java", java);
-    assert_eq!(kinds_and_names(&syms), ["class|a.K", "method|a.K.m"]);
+    // `enum` and `record` are definitions since 2026-12-29
+    assert_eq!(
+        kinds_and_names(&syms),
+        ["enum|a.Color", "record|a.P", "class|a.K", "method|a.K.m"]
+    );
     let got: Vec<(&str, Option<&str>)> = sites
         .iter()
         .map(|s| (s.name.as_str(), s.qualifier.as_deref()))
@@ -2503,4 +2521,497 @@ fn explore_relations_and_status_answer_for_the_go_and_java_fixtures() {
         ),
         (Some("programming"), Some(1), Some(7))
     );
+}
+
+// ================================================================ file-level declarations are definitions (owner decision 2026-12-29)
+
+#[test]
+fn a_go_package_level_var_or_const_is_a_definition() {
+    // locals, those of a function literal at package level too, and the blank name are none
+    let (syms, _) = extract_in(
+        &GO,
+        "a.go",
+        concat!(
+            "package a\n",
+            "\n",
+            "var Limit = 10\n",
+            "\n",
+            "const Name = \"n\"\n",
+            "\n",
+            "var a, b = 1, 2\n",
+            "\n",
+            "var (\n",
+            "\tx = 1\n",
+            "\ty int\n",
+            "\t_ = x\n",
+            ")\n",
+            "\n",
+            "const (\n",
+            "\tA = iota\n",
+            "\tB\n",
+            "\t_\n",
+            "\tC\n",
+            ")\n",
+            "\n",
+            "const d, _ = 1, 2\n",
+            "\n",
+            "const one, two, three = 1, 2, 3\n",
+            "const _, known = 1, 2\n",
+            "\n",
+            "const (\n",
+            "\tfirst, second = 3, 4\n",
+            "\tnext, later\n",
+            ")\n",
+            "\n",
+            "var _ I = (*T)(nil)\n",
+            "\n",
+            "type T struct{ F int }\n",
+            "\n",
+            "var handler = func() {\n",
+            "\tvar inner = 1\n",
+            "\tconst deep = 2\n",
+            "}\n",
+            "\n",
+            "func F(p int) int {\n",
+            "\tvar local = 1\n",
+            "\tconst fixed = 2\n",
+            "\tshort := 3\n",
+            "\tfor i := range 3 {\n",
+            "\t}\n",
+            "\treturn Limit\n",
+            "}\n",
+        ),
+    );
+    assert_eq!(
+        kinds_and_names(&syms),
+        [
+            "variable|Limit",
+            "constant|Name",
+            "variable|a",
+            "variable|b",
+            "variable|x",
+            "variable|y",
+            "constant|A",
+            "constant|B",
+            "constant|C",
+            "constant|d",
+            "constant|one",
+            "constant|two",
+            "constant|three",
+            "constant|known",
+            "constant|first",
+            "constant|second",
+            "constant|next",
+            "constant|later",
+            "struct|T",
+            "variable|handler",
+            "function|F",
+        ]
+    );
+}
+
+/// The filter for locals is for the adapter's own patterns: what a pinned pattern captures stays a definition in a body
+/// too, here an `export` of an assignment that a function holds. A local of each language stays out.
+#[test]
+fn what_a_pinned_pattern_captures_stays_a_definition_in_a_body() {
+    let js = "function pending() {\n  export default cached = 3;\n}\nexport default ordinary = 4;\nfunction f() {\n  const local = 1;\n  var hidden = 2;\n}\n";
+    let (syms, _) = tier1::javascript::extractor()
+        .extract("javascript", "a.js", js)
+        .unwrap();
+    assert_eq!(
+        kinds_and_names(&syms),
+        [
+            "function|pending",
+            "constant|pending.cached",
+            "constant|ordinary",
+            "function|f",
+        ]
+    );
+    let (syms, _) = extract("a.py", "def f():\n    local = 1\n");
+    assert_eq!(kinds_and_names(&syms), ["function|f"]);
+    let (syms, _) = extract_in(&GO, "a.go", "package a\n\nfunc F() {\n\tvar local = 1\n}\n");
+    assert_eq!(kinds_and_names(&syms), ["function|F"]);
+    let (syms, _) = extract_in(
+        &JAVA,
+        "A.java",
+        "class A {\n    void m() {\n        int local = 1;\n    }\n}\n",
+    );
+    assert_eq!(kinds_and_names(&syms), ["class|A", "method|A.m"]);
+
+    // stored, and found by the name
+    use provemap_engine::confine::Root;
+    use provemap_engine::fresh::Freshness;
+    use provemap_engine::query::answer::{self, Cache, View};
+    let (root, data) = build("pinned_in_a_body", &[("a.js", js)]);
+    assert_eq!(
+        rows(
+            &data,
+            "SELECT kind, qualified_name FROM symbols WHERE name = 'cached' AND kind = 'constant'"
+        ),
+        [["constant", "pending.cached"]]
+    );
+    let root = Root::new(&root).unwrap();
+    let cache = Cache::default();
+    let text = Reader::open(&data)
+        .unwrap()
+        .read(|c| {
+            let seen = Freshness::default();
+            answer::answer(c, &root, &cache, "pending.cached", View::Uses, &seen)
+        })
+        .unwrap()
+        .value
+        .text;
+    assert!(text.contains("\ncached  constant  a.js:2\n"), "{text}");
+}
+
+#[test]
+fn a_java_enum_or_record_is_a_definition_at_the_top_and_nested() {
+    // no field, no enum constant, no record component; a type declared in a body is one as a local class is, with its
+    // members; an annotation type is not one of the two
+    let (syms, _) = extract_in(
+        &JAVA,
+        "A.java",
+        concat!(
+            "package a;\n",
+            "\n",
+            "public class A {\n",
+            "    static final int LIMIT = 10;\n",
+            "    int field;\n",
+            "\n",
+            "    enum E {\n",
+            "        ONE, TWO;\n",
+            "\n",
+            "        void e() {}\n",
+            "    }\n",
+            "\n",
+            "    record R(int x) {\n",
+            "        R {\n",
+            "            record InCompact() {}\n",
+            "        }\n",
+            "\n",
+            "        static int shared = 1;\n",
+            "\n",
+            "        int twice() {\n",
+            "            return x;\n",
+            "        }\n",
+            "    }\n",
+            "\n",
+            "    interface In {\n",
+            "        enum OfInterface { Y }\n",
+            "\n",
+            "        record Also() {}\n",
+            "    }\n",
+            "\n",
+            "    A() {\n",
+            "        record InConstructor() {}\n",
+            "    }\n",
+            "\n",
+            "    static {\n",
+            "        enum InStatic { Z }\n",
+            "    }\n",
+            "\n",
+            "    {\n",
+            "        record InInitializer() {}\n",
+            "    }\n",
+            "\n",
+            "    Runnable run = () -> {\n",
+            "        record InLambda() {}\n",
+            "    };\n",
+            "\n",
+            "    void m(int k) {\n",
+            "        int local = 1;\n",
+            "        record Local(int y) {\n",
+            "            int half() {\n",
+            "                return y / 2;\n",
+            "            }\n",
+            "\n",
+            "            record Deeper() {}\n",
+            "        }\n",
+            "        enum Kind {\n",
+            "            W;\n",
+            "\n",
+            "            void k() {}\n",
+            "        }\n",
+            "        switch (k) {\n",
+            "            case 1:\n",
+            "                record InSwitch() {}\n",
+            "                break;\n",
+            "            default:\n",
+            "                break;\n",
+            "        }\n",
+            "        class Helper {\n",
+            "            record OfLocalClass() {}\n",
+            "\n",
+            "            void help() {}\n",
+            "        }\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "enum Top { X }\n",
+            "\n",
+            "record Pair(int l, int r) implements I {}\n",
+            "\n",
+            "@interface Mark {}\n",
+        ),
+    );
+    assert_eq!(
+        kinds_and_names(&syms),
+        [
+            "class|a.A",
+            "enum|a.A.E",
+            "method|a.A.E.e",
+            "record|a.A.R",
+            "record|a.A.R.InCompact",
+            "method|a.A.R.twice",
+            "interface|a.A.In",
+            "enum|a.A.In.OfInterface",
+            "record|a.A.In.Also",
+            "record|a.A.A.InConstructor",
+            "enum|a.A.InStatic",
+            "record|a.A.InInitializer",
+            "record|a.A.InLambda",
+            "method|a.A.m",
+            "record|a.A.m.Local",
+            "method|a.A.m.Local.half",
+            "record|a.A.m.Local.Deeper",
+            "enum|a.A.m.Kind",
+            "method|a.A.m.Kind.k",
+            "record|a.A.m.InSwitch",
+            "class|a.A.m.Helper",
+            "record|a.A.m.Helper.OfLocalClass",
+            "method|a.A.m.Helper.help",
+            "enum|a.Top",
+            "record|a.Pair",
+        ]
+    );
+    let parent_of = |q: &str| {
+        let s = syms.iter().find(|s| s.qualified_name == q).unwrap();
+        s.parent.map(|p| syms[p].qualified_name.clone())
+    };
+    assert_eq!(parent_of("a.A.E.e"), Some("a.A.E".into()));
+    assert_eq!(parent_of("a.A.R.twice"), Some("a.A.R".into()));
+    assert_eq!(parent_of("a.A.m.Local"), Some("a.A.m".into()));
+    assert_eq!(parent_of("a.A.m.Local.half"), Some("a.A.m.Local".into()));
+    assert_eq!(parent_of("a.A.m.Kind.k"), Some("a.A.m.Kind".into()));
+    assert_eq!(parent_of("a.A.m.Helper.help"), Some("a.A.m.Helper".into()));
+    assert_eq!(
+        parent_of("a.A.m.Helper.OfLocalClass"),
+        Some("a.A.m.Helper".into())
+    );
+}
+
+#[test]
+fn a_java_construction_may_name_a_record_and_no_enum() {
+    let (_, data) = build(
+        "java_records",
+        &[
+            ("R.java", "record R(int x) {}\nenum Top { X }\n"),
+            (
+                "U.java",
+                "class U {\n    void m() {\n        new R(1);\n        new Top();\n    }\n}\nclass K extends R {}\n",
+            ),
+        ],
+    );
+    let e = edges_of(&data, "U.java");
+    assert_eq!(e.len(), 3, "{e:?}");
+    assert!(
+        e[0].ends_with("|type_ref.class|candidate|short_name|java.name|NULL|R.java:R"),
+        "{e:?}"
+    );
+    assert!(
+        e[1].ends_with("|type_ref.class|unresolved|no_such_target|java.name|NULL|NULL"),
+        "{e:?}"
+    );
+    assert!(
+        e[2].ends_with("|extends.class|unresolved|no_such_target|java.name|NULL|NULL"),
+        "{e:?}"
+    );
+}
+
+/// A record holds its methods as a class does: a path from it takes the calls it holds itself, not those of its methods.
+#[test]
+fn a_path_from_a_java_record_takes_no_call_of_its_methods() {
+    use provemap_engine::confine::Root;
+    use provemap_engine::fresh::Freshness;
+    use provemap_engine::query::answer::{self, Cache};
+    let (root, data) = build(
+        "java_record_path",
+        &[(
+            "H.java",
+            "class T {\n    static void helper() {}\n}\nrecord R(int x) {\n    void m() {\n        helper();\n    }\n}\n",
+        )],
+    );
+    let root = Root::new(&root).unwrap();
+    let cache = Cache::default();
+    let text = Reader::open(&data)
+        .unwrap()
+        .read(|c| answer::answer(c, &root, &cache, "R -> helper", None, &Freshness::default()))
+        .unwrap()
+        .value
+        .text;
+    assert!(text.contains("no linked path from R to T.helper"), "{text}");
+}
+
+/// A candidate is found by name and kind, not by scope: every record of a name is one, the body that declares it included.
+#[test]
+fn a_java_construction_lists_the_records_of_its_name_whatever_body_declares_them() {
+    let (_, data) = build(
+        "java_local_record",
+        &[
+            ("R.java", "record R(int x) {}\n"),
+            (
+                "Driver.java",
+                concat!(
+                    "class Driver {\n",
+                    "    void elsewhere() {\n",
+                    "        new R(0);\n",
+                    "    }\n",
+                    "\n",
+                    "    void m() {\n",
+                    "        record R(int x) {}\n",
+                    "        new R(1);\n",
+                    "    }\n",
+                    "\n",
+                    "    void only() {\n",
+                    "        record L(int x) {}\n",
+                    "        new L(2);\n",
+                    "    }\n",
+                    "}\n",
+                ),
+            ),
+        ],
+    );
+    let e = edges_of(&data, "Driver.java");
+    assert_eq!(e.len(), 3, "{e:?}");
+    for edge in &e[..2] {
+        assert!(
+            edge.ends_with(
+                "|type_ref.class|candidate|ambiguous_name|java.name|NULL|Driver.java:Driver.m.R | R.java:R"
+            ),
+            "{e:?}"
+        );
+    }
+    assert!(
+        e[2].ends_with(
+            "|type_ref.class|candidate|short_name|java.name|NULL|Driver.java:Driver.only.L"
+        ),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_python_module_level_assignment_is_a_definition_in_every_form_and_block() {
+    // a loop's and a `with`'s own names, attributes, subscripts, augmented assignments, locals and class attributes are none
+    let (syms, _) = extract(
+        "a.py",
+        concat!(
+            "x, y = 1, 2\n",
+            "A = B = 4\n",
+            "(c, [d, *e]) = f()\n",
+            "if flag:\n",
+            "    COND = 1\n",
+            "elif other:\n",
+            "    ELIF = 1\n",
+            "else:\n",
+            "    ELSE = 1\n",
+            "try:\n",
+            "    import z\n",
+            "    TRIED = 1\n",
+            "except E as err:\n",
+            "    FAILED = 1\n",
+            "finally:\n",
+            "    DONE = 1\n",
+            "with open(p) as handle:\n",
+            "    READ = handle.read()\n",
+            "for item, n in pairs:\n",
+            "    SEEN = item\n",
+            "else:\n",
+            "    AFTER = 1\n",
+            "while flag:\n",
+            "    LOOPED = 1\n",
+            "match flag:\n",
+            "    case 1:\n",
+            "        MATCHED = 1\n",
+            "    case held:\n",
+            "        pass\n",
+            "obj.attr = 1\n",
+            "table[\"k\"] = 2\n",
+            "total += 1\n",
+            "first.x, second = 1, 2\n",
+            "\n",
+            "\n",
+            "def fn(p=1):\n",
+            "    inner = 1\n",
+            "    if p:\n",
+            "        deeper = 2\n",
+            "    a, b = 1, 2\n",
+            "\n",
+            "\n",
+            "class K:\n",
+            "    attr = 1\n",
+            "    m, n = 1, 2\n",
+            "    if True:\n",
+            "        nested = 1\n",
+            "\n",
+            "\n",
+            "if flag:\n",
+            "    def g():\n",
+            "        hidden = 1\n",
+            "\n",
+            "    class H:\n",
+            "        hidden2 = 1\n",
+        ),
+    );
+    let constants = [
+        "x", "y", "A", "B", "c", "d", "e", "COND", "ELIF", "ELSE", "TRIED", "FAILED", "DONE",
+        "READ", "SEEN", "AFTER", "LOOPED", "MATCHED", "second",
+    ];
+    let mut want: Vec<String> = constants.iter().map(|n| format!("constant|{n}")).collect();
+    want.extend(["function|fn", "class|K", "function|g", "class|H"].map(String::from));
+    assert_eq!(kinds_and_names(&syms), want);
+}
+
+#[test]
+fn declarations_added_changed_and_removed_equal_a_full_rebuild() {
+    const PY: Lang = Lang {
+        id: "python",
+        spec: &tier1::python::SPEC,
+        fixture: "python",
+        ..GO
+    };
+    for (l, file, before, after) in [
+        (
+            &GO,
+            "app/values.go",
+            "package app\n\nconst Limit = 1\n\nvar a, b = 1, 2\n",
+            "package app\n\nvar Limit = 1\n\nvar a = 1\n",
+        ),
+        (
+            &JAVA,
+            "app/Values.java",
+            "package app;\n\nrecord Circle(int r) {}\n",
+            "package app;\n\nenum Circle { ONE }\n",
+        ),
+        (
+            &PY,
+            "app/values.py",
+            "if x:\n    A = B = 1\n",
+            "def x():\n    A = B = 1\n",
+        ),
+    ] {
+        let (root, data, mut ix) = lang_graph(l, &format!("values_{}", l.id));
+        for (step, text) in [Some(before), Some(after), None].into_iter().enumerate() {
+            match text {
+                Some(text) => put(&root, file, text),
+                None => std::fs::remove_file(root.join(file)).unwrap(),
+            }
+            ix.update(&[file.into()]).unwrap();
+            assert_eq!(
+                common::dump(&data),
+                full_dump(&root, &data.with_file_name(format!("full{step}"))),
+                "{} step {step}: incremental differs from a full rebuild",
+                l.id
+            );
+        }
+    }
 }

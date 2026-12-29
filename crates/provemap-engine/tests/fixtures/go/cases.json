@@ -74,6 +74,7 @@
  "extract": {
   "app/shapes.go": {
    "symbols": [
+    "constant|MaxSides|MaxSides|:",
     "function|helper|helper|:",
     "interface|Shape|Shape|:",
     "method|Circle.Area|Area|:",
@@ -138,6 +139,7 @@
  },
  "extract_spans": {
   "app/shapes.go": [
+   "symbol|constant|MaxSides|19..27|19..32|MaxSides = 12",
    "symbol|interface|Shape|39..44|39..66|Shape interface {\n\tArea()\n}",
    "symbol|struct|Circle|73..79|73..100|Circle struct {\n\tR Radius\n}",
    "symbol|struct|Square|107..113|107..122|Square struct{}",

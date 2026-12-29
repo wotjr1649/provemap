@@ -270,8 +270,8 @@ fn the_javascript_pin_and_the_spec_digest_are_bumped_together() {
     const PIN: (&str, &str, &str, u32, u32) = (
         "63a6eb56334b0f7a9045426e49986db1708a21b6",
         "6bb10e828012f1525a3e9f8c0dc7a416bb9348353f4f4a48642386e96c7d8303",
-        "da7922fbfc59464762f5ef2a8ad0e156ed9200194257384af03780f3797f6182",
-        1,
+        "742d8fb4ec722e3e2604d1cd5ff0d1e64d1efa56c61aa79e826cf91a48c50e1d",
+        2,
         1,
     );
     assert_eq!(SPEC.grammar_commit, PIN.0);
@@ -332,7 +332,8 @@ fn cargo_lock_holds_one_javascript_grammar_from_the_pinned_source() {
 #[test]
 fn the_javascript_query_has_no_predicate_the_adapter_ignores_wrongly() {
     let q = javascript::query();
-    assert_eq!(q.pattern_count(), 11);
+    // the eleven pinned patterns and the adapter's six
+    assert_eq!(q.pattern_count(), 17);
     for i in 0..q.pattern_count() {
         assert!(q.property_predicates(i).is_empty(), "pattern {i}");
         for p in q.general_predicates(i) {
@@ -522,13 +523,17 @@ fn javascript_names_kinds_and_qualified_names() {
             "class|K",
             "method|K.s",
             "method|K.g",
+            "constant|a",
+            "constant|b",
+            "constant|k",
+            "constant|o",
             "method|m",
             "function|n",
             "function|f",
             "function|f.inner",
             "function|f.inner.named",
         ],
-        "the constructor, the default export, the destructuring, module.exports and require give no row"
+        "the constructor, the default export and module.exports give no row"
     );
     // a nested definition has the nearest enclosing definition as its parent
     let parent = |name: &str| {
@@ -603,7 +608,11 @@ fn javascript_qualifiers_are_receiver_chains_only() {
 fn javascript_constructs_outside_the_contract_give_no_row_and_no_edge() {
     let text = "import x, { y as z } from \"m\";\nexport { x };\nexport default function () {}\nconst t = a ? b : c;\nfor (const i of list) {}\nasync function af() {\n  await g();\n}\nfunction* gen() {\n  yield h();\n}\nimport(\"dyn\");\nc[\"k\"]();\n";
     let (syms, sites) = extract("a.js", text);
-    assert_eq!(kinds_and_names(&syms), ["function|af", "function|gen"]);
+    // the file-level `const t` is a definition since 2026-12-29; the loop's `i` is not
+    assert_eq!(
+        kinds_and_names(&syms),
+        ["constant|t", "function|af", "function|gen"]
+    );
     assert_eq!(
         names_and_qualifiers(&sites),
         [("g", None), ("h", None)],
@@ -1075,4 +1084,299 @@ fn explore_relations_and_status_answer_for_the_javascript_fixture() {
         ),
         (Some("programming"), Some(1), Some(9))
     );
+}
+
+// ================================================================ file-level bindings are definitions (owner decision 2026-12-29)
+
+/// One invented source that both grammars read: a file-level binding of each form, and beside it what is no definition (a
+/// local, a parameter, a field, a loop's own variable, a catch parameter, an assignment that declares nothing).
+const FILE_LEVEL: &str = concat!(
+    "var fs = require('fs');\n",
+    "const LIMIT = 10;\n",
+    "let cache;\n",
+    "var { join, sep } = require('path');\n",
+    "const [first, , ...others] = list;\n",
+    "const { a: { b = 1 }, ...rest } = shape;\n",
+    "export const SHOWN = 3;\n",
+    "export let later = 4, more;\n",
+    "if (flag) { var hoisted = 1; let blockLet = 2; const blockConst = 3; }\n",
+    "for (var i = 0; i < 3; i++) { var inLoop = i; }\n",
+    "for (const k of keys) {}\n",
+    "for (var j in shape) {}\n",
+    "try {} catch (e) { var caught = e; }\n",
+    "const handler = () => 1;\n",
+    "var legacy = function () {};\n",
+    "const K = class {};\n",
+    "using res = open();\n",
+    "function f(p) { const inner = 2; var v; return LIMIT; }\n",
+    "(function () { var iife = 1; })();\n",
+    "items.map((x) => { var arrowed = x; });\n",
+    "const o = { m() { var inMethod = 1; } };\n",
+    "class C { field = 1; static { var blocked = 1; } m() { let q; } }\n",
+    "total = 5;\n",
+);
+
+/// kind|qualified name|line of the name.
+fn at_lines(text: &str, syms: &[provemap_engine::model::Symbol]) -> Vec<String> {
+    syms.iter()
+        .map(|s| {
+            let line = 1 + text[..s.name_span.start as usize].matches('\n').count();
+            format!("{}|{}|{line}", s.kind, s.qualified_name)
+        })
+        .collect()
+}
+
+#[test]
+fn a_file_level_binding_without_a_function_value_is_a_definition() {
+    let (syms, _) = extract("a.js", FILE_LEVEL);
+    assert_eq!(
+        at_lines(FILE_LEVEL, &syms),
+        [
+            "variable|fs|1",
+            "constant|LIMIT|2",
+            "variable|cache|3",
+            "variable|join|4",
+            "variable|sep|4",
+            "constant|first|5",
+            "constant|others|5",
+            "constant|b|6",
+            "constant|rest|6",
+            "constant|SHOWN|7",
+            "variable|later|8",
+            "variable|more|8",
+            "variable|hoisted|9",
+            "variable|inLoop|10",
+            "variable|caught|13",
+            // a function-valued binding stays one function
+            "function|handler|14",
+            "function|legacy|15",
+            "constant|K|16",
+            "constant|res|17",
+            "function|f|18",
+            "constant|o|21",
+            "method|m|21",
+            "class|C|22",
+            "method|C.m|22",
+        ]
+    );
+}
+
+/// What is file level in JavaScript is what the TypeScript extractor stores for the same source and does not mark local.
+#[test]
+fn javascript_and_typescript_list_the_same_file_level_names_but_for_the_named_differences() {
+    use provemap_engine::typescript::TypeScript;
+    let names = |syms: &[provemap_engine::model::Symbol]| -> BTreeSet<(String, usize)> {
+        syms.iter()
+            .filter(|s| {
+                // what the outline does not list: parameters, bindings of something declared elsewhere, fields and locals
+                !["module", "parameter", "import", "export", "property"].contains(&s.kind.as_str())
+                    && !s.attributes.iter().any(|a| a == "local")
+            })
+            .map(|s| {
+                let line = 1 + FILE_LEVEL[..s.name_span.start as usize]
+                    .matches('\n')
+                    .count();
+                (s.name.clone(), line)
+            })
+            .collect()
+    };
+    let (ts, _) = TypeScript::default()
+        .extract("typescript", "a.ts", FILE_LEVEL)
+        .unwrap();
+    let (js, _) = extract("a.js", FILE_LEVEL);
+    let (ts, js) = (names(&ts), names(&js));
+    // intended: the variables a `for` declares with `var` are its own (TypeScript hoists them to the file)
+    assert_eq!(
+        ts.difference(&js).collect::<Vec<_>>(),
+        [&("i".to_string(), 10), &("j".to_string(), 12)]
+    );
+    assert_eq!(
+        js.difference(&ts).collect::<Vec<_>>(),
+        Vec::<&(String, usize)>::new()
+    );
+}
+
+#[test]
+fn a_javascript_value_binding_is_no_call_and_no_construction_target() {
+    let (_, data) = build(
+        "value_targets",
+        &[(
+            "a.js",
+            "const get = require('get');\nvar K = require('k');\nget();\nnew K();\n",
+        )],
+    );
+    let e = edges_of(&data, "a.js");
+    assert_eq!(e.len(), 2, "{e:?}");
+    assert!(
+        e.iter()
+            .all(|l| l.contains("|unresolved|no_such_target|js.name|")),
+        "{e:?}"
+    );
+}
+
+/// A value that is a function in any form of syntax makes its binding one function, a call target; a value that only holds
+/// or runs a function does not.
+#[test]
+fn a_binding_of_a_function_in_any_form_is_one_function_and_a_call_target() {
+    let text = concat!(
+        "const direct = () => 1;\n",
+        "const wrapped = (() => 1);\n",
+        "const twice = ((function () {}));\n",
+        "export const gen = function* () { function inner() {} yield 1; };\n",
+        "var later = async function* () {};\n",
+        "let waits = (async () => 1);\n",
+        "const value = (1);\n",
+        "const made = (() => 1)();\n",
+        "const listed = [() => 1];\n",
+        "const { part } = function () {};\n",
+        "function caller() { direct(); wrapped(); twice(); gen(); later(); waits(); }\n",
+    );
+    let (syms, _) = extract("a.js", text);
+    assert_eq!(
+        kinds_and_names(&syms),
+        [
+            "function|direct",
+            "function|wrapped",
+            "function|twice",
+            "function|gen",
+            "function|inner",
+            "function|later",
+            "function|waits",
+            "constant|value",
+            "constant|made",
+            "constant|listed",
+            "constant|part",
+            "function|caller",
+        ]
+    );
+    let (_, data) = build("function_forms", &[("a.js", text)]);
+    let e = edges_of(&data, "a.js");
+    // `made` calls what it wraps; the six calls of `caller` each have the one binding of their name
+    for name in ["direct", "wrapped", "twice", "gen", "later", "waits"] {
+        let target = format!("|candidate|short_name|js.name|NULL|a.js:{name}");
+        assert_eq!(
+            e.iter().filter(|l| l.ends_with(&target)).count(),
+            1,
+            "{name}: {e:?}"
+        );
+    }
+    assert_eq!(e.len(), 6, "{e:?}");
+}
+
+/// A binding of a generator expression or of a function in parentheses is no scope, at file level and elsewhere: what lies
+/// in it keeps the name it has without the binding. The bare forms of the pinned patterns name it.
+#[test]
+fn a_binding_in_a_form_the_pinned_patterns_do_not_name_is_no_scope() {
+    let (syms, _) = extract(
+        "a.js",
+        concat!(
+            "function outer() {\n",
+            "  const local = (() => { function inside() {} });\n",
+            "  var gen = function* () { function within() {} };\n",
+            "  const bare = () => { function kept() {} };\n",
+            "}\n",
+            "{ const blocked = (() => { function inBlock() {} }); }\n",
+            "for (var i = (() => { function inFor() {} }); ; ) {}\n",
+            "const wrapped = (() => { function inParentheses() {} });\n",
+            "{ var hoisted = function* () { function yielded() {} }; }\n",
+            "const direct = () => { function named() {} };\n",
+        ),
+    );
+    assert_eq!(
+        kinds_and_names(&syms),
+        [
+            "function|outer",
+            "function|outer.inside",
+            "function|outer.within",
+            "function|outer.bare",
+            "function|outer.bare.kept",
+            "function|inBlock",
+            "function|inFor",
+            "function|wrapped",
+            "function|inParentheses",
+            "function|hoisted",
+            "function|yielded",
+            "function|direct",
+            "function|direct.named",
+        ]
+    );
+}
+
+/// A new binding takes no name from a definition that another file has; the calls written in it show under it all the
+/// same, by where they stand.
+#[test]
+fn a_new_binding_keeps_the_names_of_the_definitions_in_it_and_holds_its_calls() {
+    use provemap_engine::confine::Root;
+    use provemap_engine::fresh::Freshness;
+    use provemap_engine::query::answer::{self, Cache, View};
+    let (root, data) = build(
+        "kept_names",
+        &[
+            (
+                "added.js",
+                "function fromAdded() {}\nconst wrap = (function Named() { function read() { fromAdded(); } });\n",
+            ),
+            (
+                "existing.js",
+                "function fromExisting() {}\nfunction wrap() { function Named() { function read() { fromExisting(); } } }\n",
+            ),
+            (
+                "gen.js",
+                "function work() {}\nconst gen = function* () { work(); };\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        rows(
+            &data,
+            "SELECT path, qualified_name FROM symbols WHERE name = 'read' AND kind = 'function' ORDER BY path"
+        ),
+        [
+            ["added.js", "Named.read"],
+            ["existing.js", "wrap.Named.read"]
+        ]
+    );
+    let root = Root::new(&root).unwrap();
+    let cache = Cache::default();
+    let text = |query: &str, view: View| {
+        Reader::open(&data)
+            .unwrap()
+            .read(|c| answer::answer(c, &root, &cache, query, view, &Freshness::default()))
+            .unwrap()
+            .value
+            .text
+    };
+    let read = text("wrap.Named.read", View::Uses);
+    assert!(
+        read.contains("fromExisting") && !read.contains("fromAdded"),
+        "{read}"
+    );
+    let uses = text("gen", View::Uses);
+    assert!(uses.contains("  work  2  possible"), "{uses}");
+    let path = text("gen -> work", View::Path);
+    assert!(path.contains("route 1 of 1, 1 hop"), "{path}");
+}
+
+#[test]
+fn a_javascript_binding_added_changed_and_removed_equals_a_full_rebuild() {
+    let (root, data, mut ix) = fixture_graph("bindings");
+    for (step, text) in [
+        Some("export const LIMIT = 1;\nvar { a, b } = c;\n"),
+        Some("export let LIMIT = () => 1;\nvar { a } = c;\n"),
+        None,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match text {
+            Some(text) => put(&root, "app/values.js", text),
+            None => std::fs::remove_file(root.join("app/values.js")).unwrap(),
+        }
+        ix.update(&["app/values.js".into()]).unwrap();
+        assert_eq!(
+            common::dump(&data),
+            full_dump(&root, &data.with_file_name(format!("full{step}"))),
+            "step {step}: incremental differs from a full rebuild"
+        );
+    }
 }

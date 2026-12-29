@@ -1,8 +1,8 @@
 //! Go on tree-sitter-go v0.25.0 (tier-1 adapter contract §3, row `go`). Upstream `tags.scm` has eleven patterns: a function, a
 //! method, a call whose function is an identifier or the field of a selector (each also in parentheses), a type, every
 //! `type_identifier` as a type reference, and the package, interface, struct, import, var and const patterns, which have no
-//! `@definition` or `@reference` capture and give no fact. The adapter adds no pattern; the rules below say the receiver type, the
-//! type kinds and the qualifiers.
+//! `@definition` or `@reference` capture and give no fact. The adapter adds three patterns, for a package-level `var` or `const`
+//! (the blank name is no definition); the rules below say the receiver type, the type kinds and the qualifiers.
 
 use super::{Rules, Spec, StaticQuery};
 use crate::model::EdgeKind;
@@ -14,11 +14,13 @@ pub static SPEC: Spec = Spec {
     language: || tree_sitter_go::LANGUAGE.into(),
     grammar_commit: "1547678a9da59885853f5f5cc8a99cc203fa2e2c",
     tags: tree_sitter_go::TAGS_QUERY,
-    extra: None,
+    extra: Some(VALUES),
     defs: &[
         ("definition.function", "function"),
         ("definition.method", "method"),
         ("definition.type", "type"),
+        ("definition.constant", "constant"),
+        ("definition.variable", "variable"),
     ],
     refs: &[
         ("reference.call", EdgeKind::Calls, &["function", "method"]),
@@ -32,9 +34,21 @@ pub static SPEC: Spec = Spec {
     ignored: &["doc"],
     decider: "go.name",
     rules: &GoRules,
-    extractor_version: 1,
+    extractor_version: 2,
     resolver_version: 1,
 };
+
+/// Each name of a package-level `const` or `var`, alone or in a group; one inside a function is under no `source_file`.
+/// A `const_spec` of this grammar puts its `name` field on the first of several names only, so every identifier directly
+/// under it is taken: its type is a `type_identifier` or another type, its values are under an `expression_list`.
+const VALUES: &str = r#"
+((source_file (const_declaration (const_spec (identifier) @name) @definition.constant))
+  (#not-eq? @name "_"))
+((source_file (var_declaration (var_spec name: (identifier) @name) @definition.variable))
+  (#not-eq? @name "_"))
+((source_file (var_declaration (var_spec_list (var_spec name: (identifier) @name) @definition.variable)))
+  (#not-eq? @name "_"))
+"#;
 
 pub fn extractor() -> StaticQuery {
     StaticQuery::new(&SPEC)
