@@ -140,7 +140,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
+            target/debug
           key: cargo-test-deps-windows-2025-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
           restore-keys: |
             cargo-test-deps-windows-2025-
@@ -168,7 +168,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
+            target/debug
           key: cargo-test-deps-windows-2025-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
           restore-keys: |
             cargo-test-deps-windows-2025-
@@ -188,9 +188,11 @@ jobs:
       # A test that runs over 60 seconds is named in a warning; it does not fail the job.
       - name: Test (rest half)
         run: ./scripts/run-tests.ps1 -Part rest
-      # The test cache holds what Cargo built of the external dependencies only: the workspace's own packages are compiled
-      # again after a restore anyway. After every check and only before a save; a failure here fails nothing, and then
-      # nothing is saved, so this key never holds the whole target.
+      # Of build results the test cache takes target/debug only, not target/tmp, where integration tests leave files, and of
+      # target/debug what Cargo built of the external dependencies: the workspace's own packages are removed here, since
+      # they are compiled again after a restore anyway. After every check and only before a save; a failure here fails
+      # nothing, and then nothing is saved. The three path lists of this cache stay equal: actions/cache derives the
+      # entry's version from them.
       - name: Remove the workspace's own build results
         id: clean
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
@@ -204,7 +206,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
+            target/debug
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # One job per workload that needs the release provemap-eval: spec A2 on rust-crawdad (50 seeds, then the invalidator
