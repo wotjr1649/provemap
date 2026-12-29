@@ -17,13 +17,46 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'oracle.ps1')
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $frequency = [Diagnostics.Stopwatch]::Frequency
-$scenarioPath = Join-Path $PSScriptRoot 'scenario.json'
-$scenario = Get-Content -LiteralPath $scenarioPath -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
-$projectRoot = (Get-Item -LiteralPath $PSScriptRoot).Parent.Parent.FullName
 $notificationPaths = @('src/changing.rs', 'src/stable.rs')
+
+function Get-LocalPathParts([string]$Path) {
+    $dos = $Path.Replace('/', '\')
+    $prefix = if ($dos.StartsWith('\\?\', [StringComparison]::Ordinal)) { '\\?\' } else { '' }
+    if ($prefix) { $dos = $dos.Substring($prefix.Length) }
+    if ($dos -cnotmatch '^[A-Za-z]:\\') { throw 'Expected an absolute local drive path' }
+    $parts = $dos.Substring(3).TrimEnd('\') -csplit '\\'
+    if ($parts.Count -eq 1 -and $parts[0] -ceq '') { $parts = @() }
+    foreach ($part in $parts) {
+        if ($part -ceq '' -or $part -cmatch '[\x00-\x1f<>:"|?*]|[ .]$' -or
+            $part -match '^(CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])(?:\.|$)') {
+            throw 'Expected ordinary local path components'
+        }
+    }
+    return @{drive = $dos.Substring(0, 3); prefix = $prefix; parts = $parts}
+}
+
+function Assert-PlainAttributes([IO.FileAttributes]$Attributes, [bool]$Directory) {
+    if ($Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+        $Attributes.HasFlag([IO.FileAttributes]::Directory) -ne $Directory) {
+        throw 'Expected an ordinary local filesystem entry without a reparse point'
+    }
+}
+
+function Assert-LocalPath([string]$Path, [bool]$Directory) {
+    $local = Get-LocalPathParts $Path
+    if ([IO.DriveInfo]::new($local.drive).DriveType -ne [IO.DriveType]::Fixed) {
+        throw 'Expected a local fixed volume'
+    }
+    $walk = $local.prefix + $local.drive
+    Assert-PlainAttributes ([IO.File]::GetAttributes($walk)) $true
+    for ($i = 0; $i -lt $local.parts.Count; $i++) {
+        $walk = [IO.Path]::Combine($walk, $local.parts[$i])
+        Assert-PlainAttributes ([IO.File]::GetAttributes($walk)) ($Directory -or $i + 1 -lt $local.parts.Count)
+    }
+    if (-not $Directory -and $local.parts.Count -eq 0) { throw 'Expected a local file path' }
+}
 
 function Write-NewText($Path, [string]$Text) {
     $file = [IO.FileStream]::new($Path, 'CreateNew', 'Write', 'Read')
@@ -35,23 +68,23 @@ function Write-NewJson($Path, $Value) {
 }
 
 function Assert-PlainDirectory($Path) {
-    $dir = [IO.DirectoryInfo]::new($Path)
-    while ($null -ne $dir) {
-        if (-not $dir.Exists -or $dir.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
-            throw "Expected an existing plain directory at '$($dir.FullName)'"
-        }
-        $dir = $dir.Parent
-    }
+    Assert-LocalPath $Path $true
 }
 
 function New-PlainDirectory($Path) {
+    $null = Get-LocalPathParts $Path
     Assert-PlainDirectory ([IO.Path]::GetDirectoryName($Path))
-    if (Test-Path -LiteralPath $Path) { throw "Refused to reuse directory '$Path'" }
+    if ([IO.Directory]::Exists($Path) -or [IO.File]::Exists($Path)) { throw "Refused to reuse directory '$Path'" }
     $null = [IO.Directory]::CreateDirectory($Path)
     Assert-PlainDirectory $Path
 }
 
-function Get-Sha($Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
+function Get-Sha($Path) {
+    Assert-LocalPath $Path $false
+    $file = [IO.File]::Open($Path, 'Open', 'Read', 'Read')
+    try { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($file)) }
+    finally { $file.Dispose() }
+}
 
 function Get-TextSha([string]$Text) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes($Text))) }
 
@@ -69,7 +102,10 @@ function Get-RemainingMs([long]$Deadline) {
     return [int]$remaining
 }
 
-function Read-Json($Path) { Get-Content -LiteralPath $Path -Encoding utf8 -Raw | ConvertFrom-Json -AsHashtable }
+function Read-Json($Path) {
+    Assert-LocalPath $Path $false
+    ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($Path, $utf8)) -AsHashtable
+}
 
 function Get-Sources {
     $files = @('scenario.json', 'oracle.ps1', 'run-scenario.ps1', 'README.md', 'self-test.ps1',
@@ -81,14 +117,29 @@ function Get-Sources {
     return $sources
 }
 
-function Assert-Build($Build) {
+function Open-VerifiedFile($Path, [string]$Sha256) {
+    Assert-LocalPath $Path $false
+    $file = [IO.File]::Open($Path, 'Open', 'Read', 'Read')
+    try {
+        if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($file)) -ne $Sha256) {
+            throw 'File no longer matches its approved SHA-256'
+        }
+        return $file
+    } catch {
+        $file.Dispose()
+        throw
+    }
+}
+
+function Assert-Build($Build, $Pins) {
     foreach ($key in 'base', 'candidate', 'snapshot') {
         $item = $Build[$key]
         if ($null -eq $item -or $item.commit -cnotmatch '^[0-9a-f]{40}$' -or
-            -not [IO.Path]::IsPathFullyQualified($item.exe) -or $item.command.Length -eq 0 -or
-            $item.sha256 -notmatch '^[0-9a-f]{64}$' -or (Get-Sha $item.exe) -ne $item.sha256) {
+            $item.exe -isnot [string] -or $item.exe -in $Pins.Keys -or $item.command.Length -eq 0 -or
+            $item.sha256 -notmatch '^[0-9a-f]{64}$') {
             throw "Missing or changed build provenance for $key"
         }
+        $Pins[$item.exe] = Open-VerifiedFile $item.exe $item.sha256
     }
     if ($Build.base.commit -cne '6b90a69164919708ab19fa61fb7a12e66469fed3' -or
         $Build.candidate.commit -cne $Build.snapshot.commit -or
@@ -97,6 +148,14 @@ function Assert-Build($Build) {
         throw 'Missing tool versions or unexpected base/candidate build commits'
     }
 }
+
+if (-not $IsWindows) { throw 'The synthetic diagnostic driver requires Windows' }
+Assert-PlainDirectory $PSScriptRoot
+$oraclePath = Join-Path $PSScriptRoot 'oracle.ps1'
+Assert-LocalPath $oraclePath $false
+. $oraclePath
+$scenario = Read-Json (Join-Path $PSScriptRoot 'scenario.json')
+$projectRoot = [IO.Directory]::GetParent($PSScriptRoot).Parent.FullName
 
 function Get-StateFiles {
     if ($scenario.schema -ne 1 -or $scenario.files.Count -ne 3 -or
@@ -182,6 +241,7 @@ function New-State($Name) {
 }
 
 function Start-Child($Executable, [string[]]$Arguments, $State, $LogStem, [bool]$Trace = $false) {
+    if (-not $binaryPins.ContainsKey($Executable)) { throw 'Child executable has no held provenance lock' }
     $start = [Diagnostics.ProcessStartInfo]::new($Executable)
     $start.WorkingDirectory = $tree
     $start.UseShellExecute = $false
@@ -214,7 +274,7 @@ function Start-Child($Executable, [string[]]$Arguments, $State, $LogStem, [bool]
         throw
     }
     $child = @{
-        process = $process; stderr = $err; stderr_path = $errPath; stem = $stem
+        process = $process; pid = $process.Id; stderr = $err; stderr_path = $errPath; stem = $stem
         err_copy = $process.StandardError.BaseStream.CopyToAsync($err); next = 0; stopped = $false
     }
     $children.Add($child)
@@ -266,7 +326,10 @@ function Run-Child($Executable, $Arguments, $State, $LogStem, [long]$Deadline, [
     if ($exit -ne 0) { throw "Process exit $exit for $LogStem" }
     if ((Get-Item -LiteralPath $outPath).Length -gt 256KB) { throw "Output exceeded 256 KiB for $LogStem" }
     $value = if ($PlainText) { [IO.File]::ReadAllText($outPath, $utf8).Replace("`r`n", "`n") } else { Read-Json $outPath }
-    return @{value = $value; stamp = $done; evidence = [IO.Path]::GetFileName($outPath)}
+    $terminal = if ($Trace) {
+        try { Read-Trace $child } catch { @{reason = 'unreadable_trace'} }
+    } else { $null }
+    return @{value = $value; stamp = $done; evidence = [IO.Path]::GetFileName($outPath); trace = $terminal}
 }
 
 function Send-Rpc($Child, $Message, [long]$Deadline) {
@@ -299,17 +362,35 @@ function Invoke-Rpc($Child, $Method, $Parameters, [long]$Deadline) {
     }
 }
 
+function Convert-Trace([string]$Text, [int]$ProcessId) {
+    $events = [Collections.Generic.List[object]]::new()
+    $malformed = $false
+    $prefix = 'provemap-index-diagnostic '
+    $lines = $Text -csplit "`n"
+    foreach ($line in $lines | Select-Object -SkipLast 1) {
+        if (-not $line.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
+        try {
+            $event = ConvertFrom-Json $line.Substring($prefix.Length) -AsHashtable
+            if ($event.schema -ne 1 -or $event.pid -ne $ProcessId -or -not $event.event -or $line.Contains([char]0xfffd)) {
+                $malformed = $true
+            }
+            else { $events.Add($event) }
+        } catch { $malformed = $true }
+    }
+    $ends = @($events | Where-Object event -CEQ 'trace_end')
+    $reason = if ($malformed) { 'malformed_trace' }
+        elseif ($lines[-1].Length -gt 0) { 'truncated_trace' }
+        elseif ($ends.Count -ne 1 -or $events[-1].event -cne 'trace_end') { 'missing_or_conflicting_trace_end' }
+        elseif (($ends[0].data.dropped_records -isnot [long] -and $ends[0].data.dropped_records -isnot [int]) -or
+            $ends[0].data.dropped_records -ne 0) { 'incomplete_trace_delivery' }
+        else { $null }
+    return @{events = $events.ToArray(); reason = $reason; dropped_records = if ($ends.Count -eq 1) { $ends[0].data.dropped_records } else { $null }}
+}
+
 function Read-Trace($Child) {
     $stream = [IO.FileStream]::new($Child.stderr_path, 'Open', 'Read', 'ReadWrite')
-    $reader = [IO.StreamReader]::new($stream, $utf8)
-    try { $trace = $reader.ReadToEnd() } finally { $reader.Dispose() }
-    foreach ($line in $trace -split "`n" | Select-Object -SkipLast 1) {
-        $prefix = 'provemap-index-diagnostic '
-        if ($line.StartsWith($prefix, [StringComparison]::Ordinal)) {
-            $event = ConvertFrom-Json $line.Substring($prefix.Length) -AsHashtable
-            if ($event.schema -eq 1 -and $event.pid -eq $Child.process.Id) { $event }
-        }
-    }
+    $reader = [IO.StreamReader]::new($stream)
+    try { Convert-Trace ($reader.ReadToEnd()) $Child.pid } finally { $reader.Dispose() }
 }
 
 function Invoke-Snapshot($StateName, $Changed, $LogStem, [long]$Deadline) {
@@ -331,32 +412,54 @@ function Get-McpSnapshot($Trace, $Request) {
     return $identity
 }
 
-function Get-ObservedNotification($Trace, $Step) {
-    if (-not $Step.t4_graph) { return $null }
-    $commits = @($Trace | Where-Object {
+function Get-NotificationWitness($Trace, $Step) {
+    if ($Trace.reason) { return @{status = 'unobservable'; reason = $Trace.reason} }
+    if (-not $Step.t4_graph) { return @{status = 'unobservable'; reason = 'no_pinned_post_save_graph'} }
+    $ready = @($Trace.events | Where-Object event -CEQ 'watch_ready')
+    if ($ready.Count -ne 1 -or $ready[0].data.selector_status -cne 'configured' -or $ready[0].data.target_count -ne $notificationPaths.Count) {
+        return @{status = 'unsupported'; reason = 'watch_selector_unavailable_or_mismatched'}
+    }
+    $commits = @($Trace.events | Where-Object {
         $_.event -ceq 'commit' -and (Test-SameSnapshot $_.data $Step.t4_graph)
     })
-    if ($commits.Count -ne 1) { return $null }
-    $attempts = @($Trace | Where-Object { $_.event -ceq 'attempt' -and $_.data.id -eq $commits[0].data.attempt_id })
-    if ($attempts.Count -ne 1 -or $null -eq $attempts[0].data.parent_id) { return $null }
-    $batches = @($Trace | Where-Object {
+    if ($commits.Count -ne 1) { return @{status = 'unobservable'; reason = 'missing_or_conflicting_commit'} }
+    $attempts = @($Trace.events | Where-Object { $_.event -ceq 'attempt' -and $_.data.id -eq $commits[0].data.attempt_id })
+    if ($attempts.Count -ne 1 -or $null -eq $attempts[0].data.parent_id) {
+        return @{status = 'unobservable'; reason = 'missing_or_conflicting_watch_attempt'}
+    }
+    $batches = @($Trace.events | Where-Object {
         $_.event -ceq 'watch_batch' -and $_.data.id -eq $attempts[0].data.parent_id
     })
-    if ($batches.Count -ne 1) { return $null }
+    if ($batches.Count -ne 1) { return @{status = 'unobservable'; reason = 'missing_or_conflicting_watch_batch'} }
     $batch = $batches[0].data.result
     $index = [array]::IndexOf($notificationPaths, $Step.path)
     $targets = @($batch.targets | Where-Object target_index -EQ $index)
-    if ($index -lt 0 -or $targets.Count -ne 1) { return $null }
+    if ($batch.selector_status -cne 'configured' -or $index -lt 0 -or $targets.Count -ne 1) {
+        return @{status = 'unsupported'; reason = 'watch_batch_selector_mismatched'}
+    }
     $target = $targets[0]
+    $attempt = $attempts[0].data.result
+    if ($batch.loss_notifications -ne 0) { return @{status = 'unobservable'; reason = 'watch_notification_loss'} }
+    $removalSweep = $batch.trigger -ceq 'watch_sweep' -and $target.matched_removals -gt 0 -and
+        $Step.operation -cin @('delete', 'replace-save')
+    if ($batch.root_watched -ne $true -or $batch.periodic -ne $false -or $attempt.requested_force_hash -ne $false -or
+        $batch.outcome -cne 'ok' -or $attempt.outcome -cne 'ok' -or
+        (-not $removalSweep -and ($batch.trigger -cne 'paths' -or $attempt.requested_sweep -ne $false -or $batch.submitted_paths -lt 1))) {
+        return @{status = 'unobservable'; reason = 'watch_fallback_or_unconfirmed_trigger'}
+    }
     $first = $target.first_notification_unix_ns
-    if ($target.matched_notifications -lt 1 -or $batch.loss_notifications -ne 0 -or
-        $null -eq $first -or $first -lt $Step.save_started.unix_ns -or
-        $target.last_notification_unix_ns -gt $Step.t4.unix_ns -or $target.last_notification_unix_ns -lt $first) {
-        return $null
+    if ($target.matched_notifications -lt 1 -or $null -eq $first -or $null -eq $target.last_notification_unix_ns) {
+        return @{status = 'unobservable'; reason = 'no_notification_for_selected_path'}
+    }
+    if ($first -lt $Step.save_started.unix_ns -or $target.last_notification_unix_ns -gt $Step.t4.unix_ns -or
+        $target.last_notification_unix_ns -lt $first) {
+        return @{status = 'unobservable'; reason = 'notification_outside_current_save_window'}
     }
     return @{
-        unix_ns = $first; batch_id = $batches[0].data.id; target_index = $index; matched_notifications = $target.matched_notifications
-        before_save_complete = $first -lt $Step.t0.unix_ns
+        status = 'observed'; reason = $null; value = @{
+            unix_ns = $first; batch_id = $batches[0].data.id; target_index = $index; matched_notifications = $target.matched_notifications
+            before_save_complete = $first -lt $Step.t0.unix_ns
+        }
     }
 }
 
@@ -370,19 +473,28 @@ function Get-Outcome($Failure, [bool]$CurrentObserved, [bool]$GuardValid) {
     return 'observed'
 }
 
+function Get-AggregateOutcome([string]$Observation, [bool]$AttributionPartial) {
+    if ($Observation -cne 'observed') { return $Observation }
+    if ($AttributionPartial) { return 'partial' }
+    return 'observed'
+}
+
 if ($SelfTest) {
     . (Join-Path $PSScriptRoot 'self-test.ps1')
     return
 }
 
-if (-not $IsWindows -or -not [IO.Path]::IsPathFullyQualified($EvidenceRoot)) {
-    throw 'Use an absolute evidence directory on Windows'
-}
+$binaryPins = @{}
+try {
+$null = Get-LocalPathParts $EvidenceRoot
+Assert-PlainDirectory ([IO.Path]::GetDirectoryName($EvidenceRoot.TrimEnd('\', '/')))
+$tempPath = [IO.Path]::GetTempPath()
+Assert-PlainDirectory $tempPath
 
 $states = Get-StateFiles
 if ($Freeze) {
     $build = Read-Json $BuildProvenance
-    Assert-Build $build
+    Assert-Build $build $binaryPins
     $head = git -C $projectRoot rev-parse HEAD
     if ($LASTEXITCODE -ne 0 -or $head -cne $ReviewedSha -or $build.candidate.commit -cne $ReviewedSha) {
         throw 'Reviewed revision, checkout and candidate binaries must match'
@@ -410,7 +522,7 @@ Assert-PlainDirectory $EvidenceRoot
 if ((Get-Sha $planPath) -ne $PlanSha256) { throw 'Frozen plan has changed' }
 $plan = Read-Json $planPath
 $build = $plan.build
-Assert-Build $build
+Assert-Build $build $binaryPins
 if ($plan.run_id -cne $RunId -or $plan.schema -ne 1 -or $plan.reviewed_commit -cne $build.candidate.commit -or
     $plan.clock_frequency -ne $frequency -or
     $plan.platform -cne [Runtime.InteropServices.RuntimeInformation]::OSDescription -or
@@ -454,7 +566,7 @@ if ($Guarded) {
     }
     $status = if ($loadInvalid -or $resource.status -ceq 'invalid_load') { 'invalid_load' }
         elseif ($guardError -or -not $resource) { 'guard_error' }
-        elseif ($resource.status -ceq 'valid' -and $resource.exit_code -eq 0 -and $observations.status -ceq 'observed') { 'observed' }
+        elseif ($resource.status -ceq 'valid' -and $resource.exit_code -eq 0 -and $observations.status -cin @('observed', 'partial')) { $observations.status }
         elseif ($resource.status -ceq 'valid') { 'failed' }
         else { $resource.status }
     $merged = @()
@@ -480,7 +592,7 @@ if ($Guarded) {
                 try { $step.t0 = (Read-Json $savePath).t0 } catch { $guardError = "Unreadable partial save $label" }
             }
         }
-        $step.observation_status = $step.status
+        if ($null -eq $step.observation_status) { $step.observation_status = $step.status }
         if ($status -ceq 'invalid_load' -and $step.status -cne 'not_attempted') { $step.status = 'invalid_load' }
         $step.resource_valid = $resource.status -ceq 'valid' -and $status -cne 'invalid_load' -and -not $guardError
         $merged += $step
@@ -488,18 +600,23 @@ if ($Guarded) {
     Write-NewJson $resultPath @{
         schema = 1; run_id = $RunId; plan_sha256 = $PlanSha256; status = $status; resource = $resource
         guard_error = $guardError; observation_failure = $observations.failure; steps = $merged
+        observation_status = $observations.observation_status
+        attribution_status = if ($status -cin @('observed', 'partial', 'failed')) { $observations.attribution_status } else { 'unqualified' }
+        server_trace_reason = $observations.server_trace_reason; server_dropped_records = $observations.server_dropped_records
     }
     Get-Content -LiteralPath $resultPath -Raw
+    if ($status -ceq 'partial') { exit 2 }
     if ($status -cne 'observed') { exit 1 }
     return
 }
 Assert-IndexDiagnosticGuardedProcess
 
-$scratch = Join-Path ([IO.Path]::GetTempPath()) "provemap-index-diagnostics-$RunId"
+$scratch = Join-Path $tempPath "provemap-index-diagnostics-$RunId"
 $tree = Join-Path $scratch 'tree'
 $children = [Collections.Generic.List[object]]::new()
 $steps = [Collections.Generic.List[object]]::new()
 $server = $null
+$serverTrace = @{reason = 'server_not_started'; events = @()}
 $overallFailure = $null
 
 try {
@@ -517,12 +634,12 @@ try {
     } $deadline
     if (-not $hello.result.protocolVersion) { throw 'MCP did not accept initialization' }
     Send-Rpc $server @{jsonrpc = '2.0'; method = 'notifications/initialized'} $deadline
-    $ready = @(Read-Trace $server | Where-Object event -CEQ 'watch_ready')
+    $ready = @((Read-Trace $server).events | Where-Object event -CEQ 'watch_ready')
     while ($ready.Count -eq 0) {
         if ($server.process.HasExited) { throw 'MCP server exited before watch registration' }
         $null = Get-RemainingMs $deadline
         Start-Sleep -Milliseconds 250
-        $ready = @(Read-Trace $server | Where-Object event -CEQ 'watch_ready')
+        $ready = @((Read-Trace $server).events | Where-Object event -CEQ 'watch_ready')
     }
     Write-NewJson (Join-Path $EvidenceRoot 'watch-ready.json') $ready[0]
     $initial = Invoke-Snapshot 'candidate-incremental' '-' '00-incremental' $deadline
@@ -586,7 +703,7 @@ try {
                             }
                         }
                     }
-                    $trace = @(Read-Trace $server)
+                    $trace = (Read-Trace $server).events
                     foreach ($reply in $candidateMcp) {
                         $identity = Get-McpSnapshot $trace $reply
                         if ($null -eq $identity) {
@@ -639,10 +756,7 @@ try {
             } else {
                 $item.incremental_comparison_input = if ($incremental) { 'last_uncertified_snapshot' } else { 'unavailable' }
             }
-            $item.t1 = Get-ObservedNotification @(Read-Trace $server) $item
-            $item.t1_status = if ($item.t1) { 'observed' }
-                elseif ($ready[0].data.selector_status -cne 'configured' -or $ready[0].data.target_count -ne $notificationPaths.Count) { 'unsupported' }
-                else { 'unobservable' }
+            $item.t1_status = 'pending_trace_end'
             $item.t3_status = if ($item.t3) { 'observed' } elseif ($hadUnboundMcp) { 'unobservable' } else { $item.status }
             $item.t4_status = if ($item.t4) { 'observed' } else { $item.status }
             foreach ($point in 't3', 't4') {
@@ -673,6 +787,10 @@ try {
                     }
                 }
                 $item["$lane`_full"] = @{status = if ($issues.Count -eq 0) { 'observed' } else { 'failed' }; issues = $issues}
+                if ($lane -ceq 'candidate') {
+                    $item.candidate_full.trace_reason = $index.trace.reason
+                    $item.candidate_full.dropped_records = $index.trace.dropped_records
+                }
             } catch {
                 $item["$lane`_full"] = @{status = Get-Outcome $_.Exception $false $true; error = $_.Exception.Message}
             }
@@ -689,7 +807,13 @@ try {
         if ($null -ne $incremental -and $incremental.db_epoch -ceq $previous.db_epoch -and
             $incremental.graph_version -ge $previous.graph_version) { $previous = $incremental }
         Assert-Tree $tree $current.files
-        Write-NewJson (Join-Path $EvidenceRoot "$label-result.json") $item
+        $receipt = [ordered]@{}
+        foreach ($key in $item.Keys) { $receipt[$key] = $item[$key] }
+        if ($item.status -ceq 'observed') {
+            $receipt.observation_status = 'observed'
+            $receipt.status = 'pending_trace_end'
+        }
+        Write-NewJson (Join-Path $EvidenceRoot "$label-result.json") $receipt
     }
 } catch {
     $overallFailure = $_.Exception.Message
@@ -700,20 +824,43 @@ try {
     if ($server -and (-not $server.cleanup.running_before_stop -or $server.cleanup.forced -or $server.cleanup.direct_exit -ne 0)) {
         $overallFailure = @($overallFailure, 'MCP server did not exit cleanly after serving') | Where-Object { $_ } | Join-String -Separator ' | '
     }
+    if ($server) {
+        try { $serverTrace = Read-Trace $server }
+        catch { $serverTrace = @{reason = 'unreadable_trace'; events = @()} }
+    }
 }
 
 $planned = @('initial') + @($scenario.edits | ForEach-Object operation)
 for ($i = $steps.Count; $i -lt $planned.Count; $i++) {
     $steps.Add(@{step = $i; operation = $planned[$i]; status = 'not_attempted'; t0 = $null; t1 = $null; t2 = $null; t3 = $null; t4 = $null})
 }
-$broken = @($steps | Where-Object { $_.status -ne 'observed' -or $_.candidate_full.status -ne 'observed' -or
+foreach ($step in $steps) {
+    if ($step.t0) {
+        $witness = Get-NotificationWitness $serverTrace $step
+        $step.t1 = $witness.value
+        $step.t1_status = $witness.status
+        $step.t1_reason = $witness.reason
+    }
+    $step.observation_status = $step.status
+    if ($step.status -ceq 'observed' -and ($step.candidate_full.trace_reason -or ($step.t0 -and $step.t1_status -cne 'observed'))) {
+        $step.status = 'partial'
+    }
+}
+$broken = @($steps | Where-Object { $_.observation_status -ne 'observed' -or $_.candidate_full.status -ne 'observed' -or
     $_.base_full.status -ne 'observed' -or $_.issues.Count -gt 0 -or $null -eq $_.incremental_vs_candidate_full -or
     $null -eq $_.candidate_full_vs_base_full -or $null -eq $_.incremental_vs_base_full -or
     $_.incremental_vs_candidate_full.Count -gt 0 -or $_.candidate_full_vs_base_full.Count -gt 0 -or
     $_.incremental_vs_base_full.Count -gt 0 }).Count -gt 0
+$attributionPartial = $serverTrace.reason -or @($steps | Where-Object status -CEQ 'partial').Count -gt 0
+$observationStatus = if ($overallFailure -or $broken) { 'failed' } else { 'observed' }
 Write-NewJson (Join-Path $EvidenceRoot 'observations.json') @{
     schema = 1; run_id = $RunId; plan_sha256 = $PlanSha256; steps = $steps; failure = $overallFailure
     scratch = $scratch; elapsed_clock_frequency = $frequency
-    status = if ($overallFailure -or $broken) { 'failed' } else { 'observed' }
+    observation_status = $observationStatus; attribution_status = if ($attributionPartial) { 'partial' } else { 'observed' }
+    server_trace_reason = $serverTrace.reason; server_dropped_records = $serverTrace.dropped_records
+    status = Get-AggregateOutcome $observationStatus $attributionPartial
 }
 if ($overallFailure -or $broken) { exit 1 }
+} finally {
+    foreach ($pin in $binaryPins.Values) { $pin.Dispose() }
+}

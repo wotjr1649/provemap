@@ -51,13 +51,39 @@ function Test-Snapshot($Record, $Scenario, $Files, $Present) {
     $symbols = [Collections.Generic.List[object]]::new()
     $sites = [Collections.Generic.List[object]]::new()
     $edges = [Collections.Generic.List[object]]::new()
+    $indexedFiles = [Collections.Generic.List[string]]::new()
+    $counts = @{resolved = 0; candidate = 0; unresolved = 0}
     foreach ($line in $snapshot.dump -split "`n") {
         $columns = $line -csplit "`t"
         switch -CaseSensitive ($columns[0]) {
+            'file' {
+                $indexedFiles.Add((ConvertFrom-Json -InputObject $columns[1]))
+                if ($columns[4] -cne '"ok"' -or $columns[-1] -cne '"rust"') {
+                    $failures.Add('fixture file has unexpected parse state or language')
+                }
+            }
             'symbol' { $symbols.Add($columns) }
             'site' { $sites.Add($columns) }
-            'edge' { $edges.Add($columns) }
+            'edge' {
+                $edges.Add($columns)
+                $edgeState = ConvertFrom-Json -InputObject $columns[5]
+                if ($counts.ContainsKey($edgeState)) { $counts[$edgeState]++ }
+                else { $failures.Add('unknown edge state in the canonical dump') }
+            }
         }
+    }
+    $status = $snapshot.status
+    $languages = @($status.languages)
+    if ($status -isnot [Collections.IDictionary] -or $status.index_state -cne 'ready' -or
+        $status.files -ne $Files.Count -or $indexedFiles.Count -ne $Files.Count -or
+        @($Files.Keys | Where-Object { $indexedFiles -cnotcontains $_ }).Count -gt 0 -or
+        $languages.Count -ne 1 -or $languages[0].language -cne 'rust' -or $languages[0].files -ne $Files.Count -or
+        $languages[0].tier -ne 2 -or $status.partitions.rust -ne 2 -or
+        $status.parse_status -isnot [Collections.IDictionary] -or $status.parse_status.Count -ne 0 -or
+        $status.Contains('tracked_files') -or $status.edge_counts -isnot [Collections.IDictionary] -or
+        $status.edge_counts.resolved -ne $counts.resolved -or $status.edge_counts.candidate -ne $counts.candidate -or
+        $status.edge_counts.unresolved -ne $counts.unresolved) {
+        $failures.Add('pinned status is missing or disagrees with fixture files, parse state or edge counts')
     }
     $caller = $Scenario.caller
     $callerPath = ConvertTo-Json -InputObject $caller.path -Compress

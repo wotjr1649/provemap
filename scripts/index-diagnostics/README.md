@@ -13,6 +13,9 @@ observations separately and checks candidate incremental, candidate full and bas
 Use the reviewed Windows driver, PowerShell 7.4 or later, the matching release builds and the resource guard. Product
 executables are started only on a new Rust fixture under the Windows temporary directory. Every lane has new profile,
 settings and cache directories. Those directories and all command, reply, exit and guard logs are retained.
+The driver requires fixed local volumes for the executable, provenance, evidence and temporary paths, and checks each
+path component for reparse points before opening its descendants. It hashes each executable through a read handle that
+denies concurrent writes and replacement. The handles stay open for the guarded run.
 
 The reviewed build record supplies `base`, `candidate` and `snapshot` objects, each with `commit`, `exe`, `sha256` and
 `command`. Executable paths are absolute. `tools` supplies the exact `cargo`, `rustc`, `git` and `pwsh` versions. The
@@ -38,7 +41,8 @@ resource guard and driver in the reviewed slot.
 tether --timeout 3000 -- pwsh -NoProfile -File scripts/index-diagnostics/run-scenario.ps1 -Guarded -EvidenceRoot <same-directory> -RunId <run-id> -PlanSha256 <plan-sha256>
 ```
 
-The read-only parser self-test uses canned strings and starts no product or snapshot executable.
+The offline self-test uses canned strings and a temporary dummy file to verify sharing restrictions. It starts no
+product or snapshot executable.
 
 ```powershell
 tether --timeout 60 -- pwsh -NoProfile -File scripts/index-diagnostics/run-scenario.ps1 -SelfTest
@@ -68,7 +72,8 @@ the rendered caller rows as well as the canonical graph, answer completeness, wa
 The driver waits for native watch registration and a ready initial graph, then makes one write at a time. `t0` is the
 driver's first timestamp after the save closes, replaces or deletes the file. `t1` uses the first accepted native
 notification for the selected path in the batch that led to the witnessed commit. It stays empty if the trace cannot
-attribute a callback to the edit. `t2` is unavailable
+attribute a callback to the edit. The driver records the reason, including a fallback sweep, invalid selector, missing
+path evidence or incomplete diagnostic delivery. `t2` is unavailable
 without an independent publication timestamp. `t3` is the first complete set of exact MCP definition observations for
 the edit. Create and append require the new definition. Edit and replace require the new definition and absence of the
 old one on the same epoch and version. Delete and revert require the removed definition's absence. Each qualifying
@@ -83,6 +88,10 @@ pinned baseline answers before accepting the cross-build comparison.
 The comparison ignores the numeric version printed in answer headers because independent stores have their own history.
 `result.json` gives the combined guard and observation verdict. A missing or failed guard result, out-of-limit load,
 or a failed outer `tether` run cannot certify the observations. Keep the raw diagnostic logs in each case.
+An `observed` result exits with code 0 and requires a terminal trace marker with zero dropped records from each traced
+process. A `partial` result exits with code 2 when the definition, relation and equality observations pass but precise
+cost attribution is incomplete. The original observation status and the reason for incomplete attribution remain in
+the result. Other unsuccessful outcomes exit with code 1.
 
 ## Limits
 
