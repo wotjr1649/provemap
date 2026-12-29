@@ -21,9 +21,10 @@ if ($Child -or $Descendant) {
     Assert-IndexDiagnosticGuardedProcess
     if ($Descendant) {
         Start-Sleep -Milliseconds 450
+        Assert-Equal ([Console]::In.Read()) -1 'Descendant stdin'
         [Console]::WriteLine('descendant stdout')
         [Console]::Error.WriteLine('descendant stderr')
-        return
+        exit 42
     }
 
     [Console]::WriteLine('root stdout')
@@ -32,10 +33,20 @@ if ($Child -or $Descendant) {
     $info = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
     $info.CreateNoWindow = $true
     $info.UseShellExecute = $false
+    # Redirect stdin so .NET explicitly supplies the inherited stdout and stderr handles
+    # to the no-window process via STARTF_USESTDHANDLES.
+    $info.RedirectStandardInput = $true
     foreach ($arg in @('-NoProfile', '-File', $PSCommandPath, '-Descendant')) {
         $info.ArgumentList.Add($arg)
     }
-    [Diagnostics.Process]::Start($info).Dispose()
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $process.StandardInput.Close()
+        $process.WaitForExit()
+        Assert-Equal $process.ExitCode 42 'Descendant exit'
+    } finally {
+        $process.Dispose()
+    }
     return
 }
 
