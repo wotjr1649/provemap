@@ -303,8 +303,8 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   before it is extracted; there is no fallback to another version or source. A new version follows the 7-day rule and
   records its digest.
 - **Nightly.** `.github/workflows/nightly.yml` (daily and on `workflow_dispatch`, on `windows-2025`, 60-minute limit) runs
-  `cargo test --release --locked --workspace -- --ignored`. Its failures block the next merge through the gate in "Review
-  and merge".
+  `cargo test --release --locked --workspace -- --ignored`; it restores and saves no cache. Its failures block the next
+  merge through the gate in "Review and merge".
 
 ## Test tiers
 
