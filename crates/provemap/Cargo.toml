@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+index-diagnostics = ["provemap-engine/index-diagnostics"]
+
 [dependencies]
 provemap-engine.workspace = true
 rmcp.workspace = true

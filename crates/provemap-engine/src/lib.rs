@@ -1,6 +1,18 @@
 //! The provemap engine: discovery, parsing, extraction, resolution and storage of the code and docs graph
 //! (docs/architecture.md).
 
+#[cfg(feature = "index-diagnostics")]
+#[doc(hidden)]
+pub mod diagnostics;
+
+macro_rules! index_measure {
+    ($name:literal, $operation:expr) => {{
+        #[cfg(feature = "index-diagnostics")]
+        let _measurement = $crate::diagnostics::phase($name);
+        $operation
+    }};
+}
+
 pub mod confine;
 pub mod data_dir;
 pub mod data_name;

@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "files": {
+    "Cargo.toml": "[package]\nname = \"stage-index-diagnostic\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    "src/lib.rs": "pub mod changing;\npub mod stable;\n\npub fn sample_caller() {\n    crate::changing::added_target();\n    crate::changing::edited_target();\n    crate::changing::replaced_target();\n    crate::stable::appended_target();\n    crate::stable::control_target();\n}\n",
+    "src/stable.rs": "pub fn control_target() {}\n"
+  },
+  "caller": {"name": "sample_caller", "path": "src/lib.rs", "line": 4},
+  "targets": {
+    "added_target": {"path": "src/changing.rs", "line": 1, "caller_line": 5},
+    "edited_target": {"path": "src/changing.rs", "line": 1, "caller_line": 6},
+    "replaced_target": {"path": "src/changing.rs", "line": 1, "caller_line": 7},
+    "appended_target": {"path": "src/stable.rs", "line": 2, "caller_line": 8},
+    "control_target": {"path": "src/stable.rs", "line": 1, "caller_line": 9}
+  },
+  "missing": {"status": "unresolved", "reason": "no_such_target", "targets": []},
+  "present": {"status": "resolved", "reason": null},
+  "initial_present": ["control_target"],
+  "edits": [
+    {"operation": "new", "path": "src/changing.rs", "text": "pub fn added_target() {}\n", "present": ["added_target", "control_target"], "observe": ["added_target"]},
+    {"operation": "edit", "path": "src/changing.rs", "text": "pub fn edited_target() {}\n", "present": ["edited_target", "control_target"], "observe": ["edited_target", "added_target"]},
+    {"operation": "replace-save", "path": "src/changing.rs", "text": "pub fn replaced_target() {}\n", "present": ["replaced_target", "control_target"], "observe": ["replaced_target", "edited_target"]},
+    {"operation": "delete", "path": "src/changing.rs", "present": ["control_target"], "observe": ["replaced_target"]},
+    {"operation": "append", "path": "src/stable.rs", "text": "pub fn appended_target() {}\n", "present": ["appended_target", "control_target"], "observe": ["appended_target"]},
+    {"operation": "revert", "path": "src/stable.rs", "present": ["control_target"], "observe": ["appended_target"]}
+  ]
+}

@@ -26,6 +26,27 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
   - `settings-schema`: print the editor schema of the settings file without opening a repository (§8).
 - A development-only binary, `provemap-eval`, runs oracle comparisons, the differential test and latency
   measurements. It is not shipped and is not a product crate.
+- For local indexing investigation, build `provemap` with `--features index-diagnostics` and run `index` or `serve`
+  with `PROVEMAP_INDEX_DIAGNOSTICS=1`. A bounded queue feeds schema-1 JSON records prefixed with
+  `provemap-index-diagnostic ` to a separate stderr writer. A complete capture ends with `trace_end` and zero
+  `dropped_records`. A stalled or closed sink can leave an incomplete capture. A CLI failure uses the same writer for
+  fixed or sanitized human-readable messages, outside the structured records. Times use monotonic nanoseconds within a
+  process, with Unix nanoseconds for joining external observations. A native `watch_ready` records successful recursive
+  root registration and a completed watcher pass. A batch's first and last accepted callbacks describe its admitted
+  work collectively. A diagnostic
+  driver may supply up to eight unique root-relative paths in a JSON array through `PROVEMAP_INDEX_DIAGNOSTICS_PATHS`.
+  The watcher compares these with admitted single-path notifications and records only array positions and callback
+  times. A report omits matching callback times when that batch observed a watcher loss. A commit record
+  names the graph version only when the SQLite commit advanced it. A checkpoint runs separately, and an MCP query
+  records the version and epoch of its own read snapshot. Its parent handler record carries a numeric JSON-RPC
+  request ID when it fits in an unsigned 32-bit integer.
+- Phase times can nest. Extraction dispatch ends when the pool starts the submitted closure. The batch spans pool
+  dispatch and extraction, and the worker time sums per-file work across threads. Checkout and corpus paths, source,
+  names, and query text are excluded from the records.
+  Transaction row changes are SQLite connection `total_changes` deltas. Database pages are logical inventory at
+  sampling time, while checkpoint frames are the existing restart operation's reported WAL totals. Result comparison
+  covers retained sites and reports sites whose source facts were replaced separately. The comparison queries, page
+  samples, clock reads and trace output add overhead. Use a separate run with tracing disabled to measure total cost.
 - **Root resolution:** `--root` if given (it need not contain `.git`); otherwise the nearest ancestor of the working
   directory that contains `.git` (a directory, or a file for worktrees), and without one provemap refuses to start.
   Hooks without `--root` use the `cwd` field of their stdin JSON the same way. Claude Code passes

@@ -101,6 +101,8 @@ pub fn read_fresh_with<T>(
             "at most {MAX_FRESH_PATHS} fresh_paths"
         )));
     }
+    #[cfg(feature = "index-diagnostics")]
+    let freshness_probe = crate::diagnostics::phase("freshness_disk_probe");
     let mut rules = Rules::new(root);
     let mut expected = Vec::new();
     let mut skipped = Vec::new();
@@ -144,19 +146,23 @@ pub fn read_fresh_with<T>(
         let pending = pending_of(conn, &expected, &completion)?;
         Ok((pending, completion))
     };
-    while !unavailable && !discovery_observed && Instant::now() < deadline {
-        let observed = reader.read(state)?;
-        let (pending, completion) = &observed.value;
-        if (pending.is_empty() && min_reached(&observed.db_epoch, observed.graph_version))
-            || completion.discovery_pending
-            || min.is_some_and(|m| m.db_epoch != observed.db_epoch)
-        {
-            break;
+    #[cfg(feature = "index-diagnostics")]
+    drop(freshness_probe);
+    index_measure!("freshness_poll", {
+        while !unavailable && !discovery_observed && Instant::now() < deadline {
+            let observed = reader.read(state)?;
+            let (pending, completion) = &observed.value;
+            if (pending.is_empty() && min_reached(&observed.db_epoch, observed.graph_version))
+                || completion.discovery_pending
+                || min.is_some_and(|m| m.db_epoch != observed.db_epoch)
+            {
+                break;
+            }
+            std::thread::sleep(
+                crate::settings::poll().min(deadline.saturating_duration_since(Instant::now())),
+            );
         }
-        std::thread::sleep(
-            crate::settings::poll().min(deadline.saturating_duration_since(Instant::now())),
-        );
-    }
+    });
     let answer = reader.read(|conn| {
         let (pending, completion) = state(conn)?;
         let freshness = Freshness {
@@ -165,7 +171,7 @@ pub fn read_fresh_with<T>(
             discovery_pending: discovery_observed || completion.discovery_pending,
             completion,
         };
-        let value = query(conn, &freshness)?;
+        let value = index_measure!("mcp_answer_snapshot", query(conn, &freshness))?;
         Ok((freshness, value))
     })?;
     let (freshness, value) = answer.value;

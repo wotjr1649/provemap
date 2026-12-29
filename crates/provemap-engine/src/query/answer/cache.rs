@@ -131,6 +131,10 @@ impl Cache {
             }
             self.drop_entry(path);
         }
+        #[cfg(feature = "index-diagnostics")]
+        let _rebuild = crate::diagnostics::phase("answer_source_cache_load");
+        #[cfg(feature = "index-diagnostics")]
+        crate::diagnostics::count("answer_source_cache_loads", 1);
         let read_at = now_ns();
         // Before the read: a write between the two leaves the older stat, so the next answer reads again.
         let seen = stat(&root.path().join(path));

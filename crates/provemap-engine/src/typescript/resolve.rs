@@ -282,7 +282,12 @@ pub(super) fn world<'a>(
 ) -> store::Result<&'a mut World> {
     let stamp = (std::ptr::from_ref(conn) as usize, conn.total_changes());
     if world.as_ref().is_none_or(|w| w.stamp != stamp) {
-        *world = Some(World::new(conn, stamp, foreign)?);
+        #[cfg(feature = "index-diagnostics")]
+        crate::diagnostics::count("typescript_world_rebuilds", 1);
+        *world = Some(index_measure!(
+            "typescript_world_rebuild",
+            World::new(conn, stamp, foreign)
+        )?);
     }
     Ok(world.as_mut().expect("just built"))
 }

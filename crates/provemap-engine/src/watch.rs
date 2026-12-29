@@ -2,6 +2,8 @@
 //! startup, every 10 s, on watcher overflow and when git `HEAD` changes.
 
 use crate::confine::{ReadError, Root, check_component, fold_case};
+#[cfg(feature = "index-diagnostics")]
+use crate::diagnostics::{self, Stamp};
 use crate::discover::{Admission, Rules, ambient_source, package_cache, refusal_of};
 use crate::index::{Extractor, Indexer};
 use crate::store::{self, StoreError};
@@ -294,6 +296,18 @@ pub fn watch<E: Extractor>(
     timing: &Timing,
     stop: &AtomicBool,
 ) -> store::Result<()> {
+    #[cfg(feature = "index-diagnostics")]
+    if diagnostics::enabled() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+            let _ = tx.send(Notice {
+                event,
+                callback: Stamp::now(),
+            });
+        })
+        .map_err(std::io::Error::other)?;
+        return watch_feed(ix, |wait| rx.recv_timeout(wait), timing, stop, watcher);
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     let watcher = notify::recommended_watcher(tx).map_err(std::io::Error::other)?;
     watch_with(ix, &rx, timing, stop, watcher)
@@ -304,12 +318,123 @@ fn watch_with<E: Extractor>(
     rx: &Receiver<notify::Result<Event>>,
     timing: &Timing,
     stop: &AtomicBool,
+    watcher: impl Watcher,
+) -> store::Result<()> {
+    watch_feed(
+        ix,
+        |wait| rx.recv_timeout(wait).map(Notice::from),
+        timing,
+        stop,
+        watcher,
+    )
+}
+
+fn watch_feed<E: Extractor>(
+    ix: &mut Indexer<E>,
+    receive: impl FnMut(Duration) -> Result<Notice, RecvTimeoutError>,
+    timing: &Timing,
+    stop: &AtomicBool,
     mut watcher: impl Watcher,
 ) -> store::Result<()> {
     let root = ix.root().clone();
     let mut watches = Watches::default();
     let mut resync = move || watches.resync(&mut watcher, root.path(), Directory::probe);
-    run_with(ix, rx, timing, stop, &mut resync)
+    run_feed(ix, receive, timing, stop, &mut resync)
+}
+
+struct Notice {
+    event: notify::Result<Event>,
+    #[cfg(feature = "index-diagnostics")]
+    callback: Option<Stamp>,
+}
+
+impl From<notify::Result<Event>> for Notice {
+    fn from(event: notify::Result<Event>) -> Self {
+        Self {
+            event,
+            #[cfg(feature = "index-diagnostics")]
+            callback: None,
+        }
+    }
+}
+
+#[cfg(feature = "index-diagnostics")]
+const MAX_TARGETS: usize = 8;
+
+#[cfg(feature = "index-diagnostics")]
+fn selector_paths(input: &str) -> Option<Vec<String>> {
+    if input.len() > 8192 {
+        return None;
+    }
+    let paths: Vec<String> = serde_json::from_str(input).ok()?;
+    if paths.is_empty() || paths.len() > MAX_TARGETS {
+        return None;
+    }
+    let mut unique = BTreeSet::new();
+    let mut identities = Vec::with_capacity(paths.len());
+    for path in &paths {
+        crate::confine::check_rel(path).ok()?;
+        let identity = crate::index::path_identity(path);
+        if !unique.insert(identity.clone()) {
+            return None;
+        }
+        identities.push(identity);
+    }
+    Some(identities)
+}
+
+#[cfg(feature = "index-diagnostics")]
+#[derive(Clone, Copy, Default)]
+struct Matched {
+    first: Option<Stamp>,
+    last: Option<Stamp>,
+    count: u64,
+    removals: u64,
+}
+
+#[cfg(feature = "index-diagnostics")]
+struct Noticed {
+    first: Stamp,
+    last: Stamp,
+    queue_ns: u64,
+    admission_ns: u64,
+    accepted: u64,
+    lost: u64,
+    targets: [Matched; MAX_TARGETS],
+}
+
+#[cfg(feature = "index-diagnostics")]
+fn admitted(
+    noticed: &mut Option<Noticed>,
+    callback: Option<Stamp>,
+    received: Option<Stamp>,
+    lost: bool,
+    target: Option<(usize, bool)>,
+) {
+    if let (Some(callback), Some(received), Some(now)) = (callback, received, Stamp::now()) {
+        let observed = noticed.get_or_insert(Noticed {
+            first: callback,
+            last: callback,
+            queue_ns: 0,
+            admission_ns: 0,
+            accepted: 0,
+            lost: 0,
+            targets: [Matched::default(); MAX_TARGETS],
+        });
+        observed.first = observed.first.min(callback);
+        observed.last = observed.last.max(callback);
+        observed.queue_ns += received.since_ns(callback);
+        observed.admission_ns += now.since_ns(received);
+        observed.accepted += u64::from(!lost);
+        observed.lost += u64::from(lost);
+        if let Some((index, removed)) = target {
+            let matched = &mut observed.targets[index];
+            matched.first = Some(matched.first.map_or(callback, |first| first.min(callback)));
+            matched.last = Some(matched.last.map_or(callback, |last| last.max(callback)));
+            matched.count += 1;
+            matched.removals += u64::from(removed);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -317,6 +442,8 @@ struct Coverage {
     root_available: bool,
     force_hash: bool,
     packages_current: bool,
+    #[cfg(feature = "index-diagnostics")]
+    root_watched: bool,
 }
 
 impl Coverage {
@@ -324,6 +451,8 @@ impl Coverage {
         root_available: true,
         force_hash: false,
         packages_current: true,
+        #[cfg(feature = "index-diagnostics")]
+        root_watched: false,
     };
 }
 
@@ -475,6 +604,10 @@ impl Watches {
             let status = ensure(path, &dir, mode);
             if path == root {
                 coverage.root_available = true;
+                #[cfg(feature = "index-diagnostics")]
+                {
+                    coverage.root_watched = status != Registration::Unavailable;
+                }
                 coverage.force_hash = status == Registration::Unavailable
                     || self.started && status == Registration::Installed;
                 coverage.packages_current &= status == Registration::Kept;
@@ -621,6 +754,22 @@ fn run_with<E: Extractor>(
     stop: &AtomicBool,
     resync: &mut dyn FnMut() -> Coverage,
 ) -> store::Result<()> {
+    run_feed(
+        ix,
+        |wait| events.recv_timeout(wait).map(Notice::from),
+        timing,
+        stop,
+        resync,
+    )
+}
+
+fn run_feed<E: Extractor>(
+    ix: &mut Indexer<E>,
+    mut receive: impl FnMut(Duration) -> Result<Notice, RecvTimeoutError>,
+    timing: &Timing,
+    stop: &AtomicBool,
+    resync: &mut dyn FnMut() -> Coverage,
+) -> store::Result<()> {
     let root = ix.root().clone();
     let mut rules = None;
     let mut schedule = Schedule {
@@ -630,6 +779,23 @@ fn run_with<E: Extractor>(
     let mut pending = Pending::default();
     let mut force_hash = false;
     let mut packages_current = true;
+    #[cfg(feature = "index-diagnostics")]
+    let (mut noticed, mut ready) = (None, false);
+    #[cfg(feature = "index-diagnostics")]
+    let selector = diagnostics::enabled()
+        .then(|| std::env::var_os("PROVEMAP_INDEX_DIAGNOSTICS_PATHS"))
+        .flatten();
+    #[cfg(feature = "index-diagnostics")]
+    let targets = selector
+        .as_ref()
+        .and_then(|input| input.to_str())
+        .and_then(selector_paths);
+    #[cfg(feature = "index-diagnostics")]
+    let selector_status = match (selector.is_some(), targets.is_some()) {
+        (_, true) => "configured",
+        (true, false) => "invalid",
+        (false, false) => "absent",
+    };
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         if now < schedule.next_sweep && pending.due(timing).is_none_or(|due| now < due) {
@@ -638,9 +804,26 @@ fn run_with<E: Extractor>(
                 .unwrap_or(schedule.next_sweep)
                 .min(schedule.next_sweep)
                 .min(now + Duration::from_millis(crate::settings::get().watch.stop_poll_ms));
-            match events.recv_timeout(next.saturating_duration_since(now)) {
-                Ok(Ok(event)) if only_reads(&event.kind) => {}
-                Ok(Ok(event)) if !event.need_rescan() => {
+            let notice = receive(next.saturating_duration_since(now));
+            #[cfg(feature = "index-diagnostics")]
+            let received = notice
+                .as_ref()
+                .ok()
+                .and_then(|event| event.callback)
+                .and_then(|_| Stamp::now());
+            match notice {
+                Ok(Notice {
+                    event: Ok(event), ..
+                }) if only_reads(&event.kind) => {}
+                Ok(Notice {
+                    event: Ok(event),
+                    #[cfg(feature = "index-diagnostics")]
+                    callback,
+                }) if !event.need_rescan() => {
+                    #[cfg(feature = "index-diagnostics")]
+                    let mut accepted = false;
+                    #[cfg(feature = "index-diagnostics")]
+                    let mut matched = None;
                     // a content or metadata change, not a rename
                     let modified = matches!(
                         event.kind,
@@ -654,6 +837,18 @@ fn run_with<E: Extractor>(
                             None => ancestor(root.path(), p, modified),
                         };
                         if let Some(signal) = signal {
+                            #[cfg(feature = "index-diagnostics")]
+                            if event.paths.len() == 1
+                                && callback.is_some()
+                                && let Some(targets) = &targets
+                                && let Signal::Path(rel) | Signal::Removed(rel) = &signal
+                            {
+                                let identity = crate::index::path_identity(rel);
+                                matched = targets
+                                    .iter()
+                                    .position(|target| *target == identity)
+                                    .map(|index| (index, matches!(&signal, Signal::Removed(_))));
+                            }
                             if signal == Signal::DiscoveryUnavailable {
                                 match ix.discovery_pending() {
                                     Err(error) if error.is_busy() => {}
@@ -661,11 +856,23 @@ fn run_with<E: Extractor>(
                                 }
                             }
                             pending.add(signal, Instant::now());
+                            #[cfg(feature = "index-diagnostics")]
+                            {
+                                accepted = true;
+                            }
                         }
+                    }
+                    #[cfg(feature = "index-diagnostics")]
+                    if accepted {
+                        admitted(&mut noticed, callback, received, false, matched);
                     }
                 }
                 // an overflow (ERROR_NOTIFY_ENUM_DIR) or a watcher error: events were lost
-                Ok(_) => pending.add(Signal::Packages, Instant::now()),
+                Ok(_notice) => {
+                    pending.add(Signal::Packages, Instant::now());
+                    #[cfg(feature = "index-diagnostics")]
+                    admitted(&mut noticed, _notice.callback, received, true, None);
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(StoreError::Invalid("the watcher stopped".into()));
@@ -677,13 +884,21 @@ fn run_with<E: Extractor>(
         else {
             continue;
         };
-        let coverage = resync();
+        #[cfg(feature = "index-diagnostics")]
+        let mut trace = diagnostics::Activity::start("watch_batch");
+        #[cfg(feature = "index-diagnostics")]
+        let start = Stamp::now();
+        #[cfg(feature = "index-diagnostics")]
+        let observed = noticed.take();
+        let coverage = index_measure!("watch_resync", resync());
         force_hash |= coverage.force_hash || !coverage.root_available;
         packages_current &= coverage.packages_current;
         if work.packages || force_hash {
             ix.packages_changed();
         }
         let paths = work.paths.into_iter().collect::<Vec<_>>();
+        #[cfg(feature = "index-diagnostics")]
+        let mut discovery_pending = !coverage.root_available;
         let result = if coverage.root_available {
             let sweep = periodic || work.sweep || force_hash;
             let result = ix.run_attempt(
@@ -695,15 +910,78 @@ fn run_with<E: Extractor>(
             );
             rules = Some(Rules::new(&root));
             result.map(|report| {
+                #[cfg(feature = "index-diagnostics")]
+                {
+                    discovery_pending = report.discovery_pending;
+                }
                 if !report.discovery_pending {
                     force_hash = false;
+                    #[cfg(feature = "index-diagnostics")]
+                    if !ready
+                        && coverage.root_watched
+                        && let Some(now) = Stamp::now()
+                    {
+                        diagnostics::emit(
+                            "watch_ready",
+                            now,
+                            serde_json::json!({
+                                "batch_id": diagnostics::activity_id(),
+                                "published_version": report.version,
+                                "selector_status": selector_status,
+                                "target_count": targets.as_ref().map(Vec::len),
+                            }),
+                        );
+                        ready = true;
+                    }
                 }
             })
         } else {
             rules = None;
             ix.discovery_pending()
         };
-        schedule.finish(periodic, paths, result, timing, Instant::now)?;
+        #[cfg(feature = "index-diagnostics")]
+        let outcome = match &result {
+            Ok(_) if discovery_pending => "discovery_pending",
+            Ok(_) => "ok",
+            Err(error) if error.is_busy() => "busy",
+            Err(_) => "error",
+        };
+        #[cfg(feature = "index-diagnostics")]
+        let submitted = paths.len();
+        let finished = schedule.finish(periodic, paths, result, timing, Instant::now);
+        #[cfg(feature = "index-diagnostics")]
+        if let Some(trace) = &mut trace {
+            let target_count = targets.as_ref().map_or(0, Vec::len);
+            let target_records: Vec<_> = (0..target_count).map(|index| {
+                let matched = observed.as_ref().map(|batch| batch.targets[index]).unwrap_or_default();
+                let trusted = observed.as_ref().is_some_and(|batch| batch.lost == 0);
+                serde_json::json!({
+                    "target_index": index,
+                    "matched_notifications": matched.count,
+                    "matched_removals": matched.removals,
+                    "first_notification_unix_ns": matched.first.filter(|_| trusted).and_then(Stamp::unix_ns),
+                    "last_notification_unix_ns": matched.last.filter(|_| trusted).and_then(Stamp::unix_ns),
+                })
+            }).collect();
+            trace.finish(serde_json::json!({
+                "outcome": outcome,
+                "periodic": periodic,
+                "trigger": if periodic { "periodic" } else if work.sweep { "watch_sweep" } else { "paths" },
+                "submitted_paths": submitted,
+                "root_watched": coverage.root_watched && coverage.root_available,
+                "first_notification_unix_ns": observed.as_ref().filter(|n| n.accepted > 0 && n.lost == 0).and_then(|n| n.first.unix_ns()),
+                "last_notification_unix_ns": observed.as_ref().filter(|n| n.accepted > 0 && n.lost == 0).and_then(|n| n.last.unix_ns()),
+                "first_callback_to_batch_ns": observed.as_ref().zip(start).map(|(n, start)| start.since_ns(n.first)),
+                "last_callback_to_batch_ns": observed.as_ref().zip(start).map(|(n, start)| start.since_ns(n.last)),
+                "callback_queue_sum_ns": observed.as_ref().map(|n| n.queue_ns),
+                "admission_sum_ns": observed.as_ref().map(|n| n.admission_ns),
+                "accepted_notifications": observed.as_ref().map_or(0, |n| n.accepted),
+                "loss_notifications": observed.as_ref().map_or(0, |n| n.lost),
+                "selector_status": selector_status,
+                "targets": target_records,
+            }));
+        }
+        finished?;
     }
     Ok(())
 }
@@ -713,6 +991,25 @@ mod tests {
     use super::*;
     use crate::store::{Reader, Writer, completion};
     use crate::typescript::TypeScript;
+
+    #[cfg(feature = "index-diagnostics")]
+    #[test]
+    fn index_diagnostics_selectors_keep_unique_safe_positions() {
+        assert_eq!(
+            selector_paths(r#"["src/one.rs","src/two.rs"]"#).unwrap(),
+            [
+                crate::index::path_identity("src/one.rs"),
+                crate::index::path_identity("src/two.rs")
+            ],
+        );
+        for invalid in [
+            r#"[]"#,
+            r#"["../outside.rs"]"#,
+            r#"["src/a.rs","src/a.rs"]"#,
+        ] {
+            assert_eq!(selector_paths(invalid), None);
+        }
+    }
 
     /// What `run_with` asks while it has no rules: the root's own entries are not the ancestors' business, though a
     /// `node_modules` that holds the root reports them too, and the data directory's writes must not start an attempt.

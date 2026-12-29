@@ -1068,6 +1068,40 @@ impl<E: Extractor> Indexer<E> {
         force_hash: bool,
         resync: &mut dyn FnMut() -> bool,
     ) -> store::Result<Report> {
+        #[cfg(feature = "index-diagnostics")]
+        let mut trace = crate::diagnostics::Activity::start("attempt");
+        let result = self.run_attempt_inner(paths, sweep, retry_head, force_hash, resync);
+        #[cfg(feature = "index-diagnostics")]
+        if let Some(trace) = &mut trace {
+            let result = match &result {
+                Ok(report) => serde_json::json!({
+                    "outcome": if report.discovery_pending { "discovery_pending" } else { "ok" },
+                    "requested_sweep": sweep,
+                    "requested_force_hash": force_hash,
+                    "submitted_paths": paths.len(),
+                    "published_version": report.version,
+                    "failed_inputs": report.failed_inputs.len(),
+                }),
+                Err(error) => serde_json::json!({
+                    "outcome": if error.is_busy() { "busy" } else { "error" },
+                    "requested_sweep": sweep,
+                    "requested_force_hash": force_hash,
+                    "submitted_paths": paths.len(),
+                }),
+            };
+            trace.finish(result);
+        }
+        result
+    }
+
+    fn run_attempt_inner(
+        &mut self,
+        paths: &[String],
+        sweep: bool,
+        retry_head: bool,
+        force_hash: bool,
+        resync: &mut dyn FnMut() -> bool,
+    ) -> store::Result<Report> {
         let result = self.attempt(paths, sweep, retry_head, force_hash, resync);
         let mut report = match result {
             Ok(report) => report,
@@ -1104,7 +1138,7 @@ impl<E: Extractor> Indexer<E> {
         force_hash: bool,
         resync: &mut dyn FnMut() -> bool,
     ) -> store::Result<Report> {
-        self.check_partitions()?;
+        index_measure!("partition_validation", self.check_partitions())?;
         if self.discovery_observed {
             self.discovery_pending()?;
         }
@@ -1172,7 +1206,7 @@ impl<E: Extractor> Indexer<E> {
             }
             due
         });
-        let rules_sweep = self.needs_sweep(&rels, &stored)?;
+        let rules_sweep = index_measure!("discovery_rules", self.needs_sweep(&rels, &stored))?;
         let sweep = sweep || rehash || old.discovery_pending || rules_sweep;
         let (attempt, inputs, packages, full) = if sweep {
             if !resync() {
@@ -1183,11 +1217,14 @@ impl<E: Extractor> Indexer<E> {
                     .failed_inputs
                     .values()
                     .any(|f| *f == InputFailure::ScanIoError);
-            let (attempt, inputs, packages) =
-                self.sweep_with(rehash, &old, &stored, &queued, retry_scans)?;
+            let (attempt, inputs, packages) = index_measure!(
+                "sweep",
+                self.sweep_with(rehash, &old, &stored, &queued, retry_scans)
+            )?;
             (attempt, inputs, Some(packages), true)
         } else {
-            let (attempt, inputs) = self.update_with(&rels, &stored, &old)?;
+            let (attempt, inputs) =
+                index_measure!("update", self.update_with(&rels, &stored, &old))?;
             if attempt
                 .skipped
                 .iter()
@@ -1195,8 +1232,10 @@ impl<E: Extractor> Indexer<E> {
             {
                 resync();
                 self.packages_changed();
-                let (attempt, inputs, packages) =
-                    self.sweep_with(false, &old, &stored, &queued, true)?;
+                let (attempt, inputs, packages) = index_measure!(
+                    "sweep",
+                    self.sweep_with(false, &old, &stored, &queued, true)
+                )?;
                 (attempt, inputs, Some(packages), true)
             } else {
                 (attempt, inputs, None, false)
@@ -1272,7 +1311,10 @@ impl<E: Extractor> Indexer<E> {
         let root = self.root.clone();
         let mut rules = Rules::new(&root);
         let (mut entries, walk_skipped, hidden) =
-            discover_with_rules(&root, &mut rules).map_err(|_| StoreError::DiscoveryUnavailable)?;
+            index_measure!("discovery_walk", discover_with_rules(&root, &mut rules))
+                .map_err(|_| StoreError::DiscoveryUnavailable)?;
+        #[cfg(feature = "index-diagnostics")]
+        crate::diagnostics::count("discovered_entries", entries.len() as u64);
         if self.enumeration == Enumeration::Reversed {
             entries.reverse();
         }
@@ -1399,6 +1441,10 @@ impl<E: Extractor> Indexer<E> {
                 p
             }
             _ => {
+                #[cfg(feature = "index-diagnostics")]
+                let _phase = crate::diagnostics::phase("package_cache_rebuild");
+                #[cfg(feature = "index-diagnostics")]
+                crate::diagnostics::count("package_cache_rebuilds", 1);
                 let mut packages = Packages::new();
                 for (d, h) in &dirs {
                     let outcome = match ancestors.get(d) {
@@ -1659,7 +1705,7 @@ impl<E: Extractor> Indexer<E> {
                 }
             }
         };
-        match look(&self.root, rules, rel) {
+        match index_measure!("discovery_read", look(&self.root, rules, rel)) {
             Look::DiscoveryUnavailable => return Err(StoreError::DiscoveryUnavailable),
             Look::Unavailable => {
                 attempt
@@ -1680,7 +1726,12 @@ impl<E: Extractor> Indexer<E> {
                 } else {
                     vec![]
                 };
-                let h = hash(&f.bytes);
+                let h = index_measure!("hash", hash(&f.bytes));
+                #[cfg(feature = "index-diagnostics")]
+                {
+                    crate::diagnostics::count("hashed_files", 1);
+                    crate::diagnostics::count("hashed_bytes", f.bytes.len() as u64);
+                }
                 attempt.stats.remove(&f.rel);
                 if let Some(s) = stored.get(&f.rel).filter(|s| {
                     s.hash == h && InputFailure::from_parse_status(&s.parse_status).is_none()
@@ -1735,7 +1786,25 @@ impl<E: Extractor> Indexer<E> {
         use rayon::prelude::*;
         let reads = std::mem::take(&mut attempt.reads);
         let extractor = &self.extractor;
-        let facts = |(f, h)| Self::facts(extractor, f, h);
+        #[cfg(feature = "index-diagnostics")]
+        let collect_stats = crate::diagnostics::enabled() && !reads.files.is_empty();
+        #[cfg(feature = "index-diagnostics")]
+        let worker_ns = std::sync::atomic::AtomicU64::new(0);
+        #[cfg(feature = "index-diagnostics")]
+        let file_count = reads.files.len();
+        let facts = |(f, h)| {
+            #[cfg(feature = "index-diagnostics")]
+            let started = collect_stats.then(std::time::Instant::now);
+            let facts = Self::facts(extractor, f, h);
+            #[cfg(feature = "index-diagnostics")]
+            if let Some(started) = started {
+                worker_ns.fetch_add(
+                    started.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+            facts
+        };
         let custom = match self.workers {
             Some(n) if n > 1 => rayon::ThreadPoolBuilder::new()
                 .num_threads(n)
@@ -1749,10 +1818,32 @@ impl<E: Extractor> Indexer<E> {
         } else {
             self.pool.as_ref()
         };
-        let all: Vec<_> = match pool {
-            Some(pool) => pool.install(|| reads.files.into_par_iter().map(facts).collect()),
-            None => reads.files.into_iter().map(facts).collect(),
-        };
+        let all: Vec<_> = index_measure!(
+            "parse_extract_batch",
+            match pool {
+                Some(pool) => {
+                    let parse = || reads.files.into_par_iter().map(facts).collect();
+                    #[cfg(feature = "index-diagnostics")]
+                    {
+                        let submitted = collect_stats.then(std::time::Instant::now);
+                        let (rows, wait) =
+                            pool.install(|| crate::diagnostics::dispatched(submitted, parse));
+                        if let Some(wait) = wait {
+                            crate::diagnostics::add_time("extract_dispatch_wait", wait);
+                        }
+                        rows
+                    }
+                    #[cfg(not(feature = "index-diagnostics"))]
+                    pool.install(parse)
+                }
+                None => reads.files.into_iter().map(facts).collect(),
+            }
+        );
+        #[cfg(feature = "index-diagnostics")]
+        if collect_stats {
+            crate::diagnostics::count("extracted_files", file_count as u64);
+            crate::diagnostics::add_time("parse_extract_worker_sum", worker_ns.into_inner());
+        }
         for facts in all {
             let facts = facts?;
             let file = &facts.file;
@@ -1953,7 +2044,12 @@ impl<E: Extractor> Indexer<E> {
         if store::partitions_record(tx.conn())?.is_none() {
             tx.set_meta("partitions", &partitions)?;
         }
-        let before = symbol_rows(&self.extractor, tx.conn(), &paths)?;
+        let before = index_measure!(
+            "invalidation",
+            symbol_rows(&self.extractor, tx.conn(), &paths)
+        )?;
+        #[cfg(feature = "index-diagnostics")]
+        let classify = crate::diagnostics::phase("invalidation");
         // files added or removed, and those read before and not now or the reverse
         let (mut files, mut reread) = (vec![], vec![]);
         for (path, change) in &changes {
@@ -1974,12 +2070,18 @@ impl<E: Extractor> Indexer<E> {
                 _ => files.push(path.clone()),
             }
         }
-        for (path, change) in &changes {
-            match change {
-                Some(facts) => tx.replace_file(facts)?,
-                None => tx.remove_file(path)?,
+        #[cfg(feature = "index-diagnostics")]
+        drop(classify);
+        index_measure!("sql_write_facts", {
+            for (path, change) in &changes {
+                match change {
+                    Some(facts) => tx.replace_file(facts)?,
+                    None => tx.remove_file(path)?,
+                }
             }
-        }
+        });
+        #[cfg(feature = "index-diagnostics")]
+        let invalidation = crate::diagnostics::phase("invalidation");
         let after = symbol_rows(&self.extractor, tx.conn(), &paths)?;
         let keys: BTreeSet<&SymbolKey> = before.keys().chain(after.keys()).collect();
         let mut changed = vec![];
@@ -2128,6 +2230,21 @@ impl<E: Extractor> Indexer<E> {
                 )?;
             }
         }
+        #[cfg(feature = "index-diagnostics")]
+        {
+            drop(invalidation);
+            crate::diagnostics::count("selected_sites", sites.len() as u64);
+            for counter in [
+                "resolver_calls",
+                "unchanged_results",
+                "changed_results",
+                "no_prior_result",
+                "prior_result_replaced_site",
+                "prior_result_sample_errors",
+            ] {
+                crate::diagnostics::count(counter, 0);
+            }
+        }
         let proof_pending = !new.failed_inputs.is_empty() || new.rehash_owed.is_some();
         let mut edges = Vec::with_capacity(sites.len());
         let mut pass = Pass::new();
@@ -2152,10 +2269,13 @@ impl<E: Extractor> Indexer<E> {
                     targets: vec![],
                 }
             } else {
-                match self
-                    .extractor
-                    .resolve_site_in_pass(tx.conn(), site, None, &mut pass)?
-                {
+                #[cfg(feature = "index-diagnostics")]
+                crate::diagnostics::count("resolver_calls", 1);
+                match index_measure!(
+                    "resolution",
+                    self.extractor
+                        .resolve_site_in_pass(tx.conn(), site, None, &mut pass)
+                )? {
                     Some(edge) => edge,
                     None => {
                         tx.silence(&site.key)?;
@@ -2167,6 +2287,8 @@ impl<E: Extractor> Indexer<E> {
         }
         drop(pass);
         for edge in &edges {
+            #[cfg(feature = "index-diagnostics")]
+            let validation = crate::diagnostics::phase("edge_validation");
             // S5-4: a tier-0 or tier-1 language never stores `resolved`; the update fails and rolls back, nothing is downgraded
             if edge.status == Status::Resolved
                 && let Some(tier) =
@@ -2192,6 +2314,8 @@ impl<E: Extractor> Indexer<E> {
                     edge.site.path, target.path
                 )));
             }
+            #[cfg(feature = "index-diagnostics")]
+            drop(validation);
             tx.set_edge(edge)?;
         }
         report.version = Some(tx.publish()?);

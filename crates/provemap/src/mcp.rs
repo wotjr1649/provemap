@@ -71,13 +71,38 @@ impl ServerHandler for Project {
     async fn call_tool(
         &self,
         req: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
+        _ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let project = self.clone();
         let args = Value::Object(req.arguments.unwrap_or_default());
+        #[cfg(feature = "index-diagnostics")]
+        let submitted = provemap_engine::diagnostics::Stamp::now();
+        #[cfg(feature = "index-diagnostics")]
+        let request_id = match _ctx.id {
+            NumberOrString::Number(id) => u32::try_from(id).ok(),
+            NumberOrString::String(_) => None,
+        };
         let text = tokio::task::spawn_blocking(move || {
-            anyhow::ensure!(req.name == "explore", "unknown tool");
-            answer::explore_tool(&project, serde_json::from_value(args)?)
+            #[cfg(feature = "index-diagnostics")]
+            let worker_wait = submitted.map(|at| at.elapsed_ns());
+            #[cfg(feature = "index-diagnostics")]
+            let mut trace = provemap_engine::diagnostics::Activity::start("mcp_call");
+            #[cfg(feature = "index-diagnostics")]
+            if let Some(wait) = worker_wait {
+                provemap_engine::diagnostics::add_time("blocking_worker_wait", wait);
+            }
+            let result = (|| {
+                anyhow::ensure!(req.name == "explore", "unknown tool");
+                answer::explore_tool(&project, serde_json::from_value(args)?)
+            })();
+            #[cfg(feature = "index-diagnostics")]
+            if let Some(trace) = &mut trace {
+                trace.finish(json!({
+                    "outcome": if result.is_ok() { "ok" } else { "error" },
+                    "request_id": request_id
+                }));
+            }
+            result
         })
         .await
         .map_err(|_| ErrorData::internal_error("worker failed", None))?;
