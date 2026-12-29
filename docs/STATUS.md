@@ -7,7 +7,8 @@ of that change's `status.md` there.
 
 ## Owner approvals and decisions in force
 
-A repository-settings approval counts only while this file on `main` records it ([AGENTS.md](../AGENTS.md)).
+A repository-settings approval counts only while this file on `main` records it
+([development.md](development.md), "Review and merge").
 
 | ID, date | Owner's words | Exact settings or meaning, and record |
 |---|---|---|

@@ -1,7 +1,8 @@
 # Development
 
 How changes are built, reviewed and merged, and how evaluation corpora and oracles are run.
-[AGENTS.md](../AGENTS.md) takes precedence.
+The sections that [AGENTS.md](../AGENTS.md) names bind like it. Where it states in short a rule that is given in full
+here, the stricter reading holds; otherwise AGENTS.md takes precedence.
 
 ## Commands
 
@@ -39,20 +40,24 @@ pull-request tier; what runs where is in "Test tiers" and "CI".
   `status.md` is used.
 - One branch per task and a pull request into `main`. The proof goes in the pull-request description; no status log is
   written per pull request.
-- A pull request that changes `Cargo.lock` lists every new or changed package with its publication date.
+- Registry dependencies, transitive ones included, use versions published at least 7 days before they are added or
+  bumped; `Cargo.lock` (committed) fixes the exact versions; git dependencies are pinned by the full commit SHA of a
+  release tag.
+- One pull request may upgrade several, listing each old and new version in its description. A pull request that changes
+  `Cargo.lock` lists every new or changed package with its publication date.
 
 ## Review and merge
 
-1. A review is required when the pull request changes the store, the linker, answers, the MCP surface, path safety,
-   dependencies or a gate; other pull requests need none. A read-only reviewer agent that did not write the change checks
-   it against AGENTS.md and, when it belongs to a change, that change's records.
+1. One independent review is required when the pull request changes the store, the linker, answers, the MCP surface,
+   path safety, dependencies or a gate; other pull requests need none. A read-only reviewer agent that did not write the
+   change checks it against AGENTS.md and, when it belongs to a change, that change's records.
 2. The reviewer's report is posted verbatim, unedited by the author, as a pull-request comment headed
    `Reviewer report`, naming the head commit SHA it
    reviewed and listing each finding with its resolution. Comments from accounts other than the repository owner's
    do not count.
 3. The pull request is ready when the nightly gate (step 5) allows the merge and, where a review is required, the latest
-   `Reviewer report` names the current head SHA and ends with `0 open findings`. Whether an agent may merge it is decided
-   by AGENTS.md. A merge uses `gh pr merge --merge --match-head-commit <sha>`, so that a later push is not merged unseen.
+   `Reviewer report` names the current head SHA and ends with `0 open findings`. Who may merge it is under "Who merges"
+   below. A merge uses `gh pr merge --merge --match-head-commit <sha>`, so that a later push is not merged unseen.
 4. Before each push, run `git fetch`, check that `git diff --stat origin/main...HEAD` shows only intended files, and scan
    the diff for secrets and host paths with a search that prints only file and line, never the matched text.
 5. **Nightly gate.** A nightly failure blocks the next merge (0002 spec B11) until it is fixed or the owner decides. A green `ci`
@@ -82,10 +87,35 @@ pull-request tier; what runs where is in "Test tiers" and "CI".
    (`gh workflow run nightly.yml --ref main`); once that run has completed successfully the gate applies as above. An empty
    history never clears the gate for any other pull request.
 
+**Who merges.** An agent may merge its own pull request only when all of these hold: `main` has branch protection that
+requires the `ci` check and is enforced for administrators (`gh api repos/wotjr1649/provemap/branches/main/protection`:
+`enforce_admins.enabled` is true and `ci` is among the required status checks; any other response, including 404 or
+403, means no protection); `ci` passed on the current head commit; a required review names that head commit and left no
+open finding; the nightly gate is clear at the merge; and nothing in the pull request needs the owner. Otherwise the
+owner approves the merge, and `ci` must still pass once it exists.
+
+**What needs the owner.** The owner's approval is needed to merge a pull request that touches any of these, whatever the
+checks and review say: `.github/`, `deny.toml`, `clippy.toml`, `.cargo/`, `rust-toolchain.toml`, `.gitignore`,
+`.gitattributes`, any `Cargo.toml`, `Cargo.lock`, build scripts, `plugin/`, `scripts/`, any `AGENTS.md` or `CLAUDE.md`,
+`.claude/`, `.codex/`, `.mcp.json`, `LICENSE`, `NOTICE`, `docs/development.md`, `eval/corpora.toml`, approval entries
+in `docs/STATUS.md` or a `status.md`, and **gates**, wherever they are: goldens, expected answers, limits, and the code
+that runs and scores them. That includes `eval/goldens/`, `eval/fixtures/`, `eval/questions/`, `eval/kinds.toml`, the
+gate commands of `provemap-eval`, the limits in a change's `spec.md`, and the equality checks in
+`crates/provemap-engine/tests/`: the seeded and matrix lanes (`conformance_*seeded.rs`, `conformance_matrix*.rs`),
+`conformance/b5.rs`, and the operations, seeds and `MustFail` tables they use from `conformance/`. Other documents,
+evaluation code and tests, `conformance_rows.rs` and `conformance/rows.rs` among them, need none: a pinned value in an
+ordinary test is not a gate, though no test is loosened to make it pass.
+
+**Recording an approval.** What counts as one is in AGENTS.md. Quote it with the date and head SHA in a pull-request
+comment before any handoff entry about it. An approval of specific settings counts only when `docs/STATUS.md` on
+`main` records it with the owner's words, the date and the settings named.
+
 ## Tools
 
 Tools agents may run besides provemap's own code, with where their version is recorded (in the golden file headers or
-the change's `status.md`):
+the change's `status.md`). Agents may build and run provemap's own code and tests, its pinned toolchain and
+dependencies, git, gh, and the tools this file lists, at the version and from the source it records (npm ones installed
+with `--ignore-scripts`).
 
 | Tool | Source | Use |
 |---|---|---|
@@ -100,8 +130,16 @@ the change's `status.md`):
 | GitHub Linguist data (`languages.yml`, `heuristics.yml`, `generic.yml`, `LICENSE`) | `gh api` at the pinned commit of `crates/provemap-engine/data/linguist/PIN.toml` (v9.8.1, commit `c09135bc6c34671e03daa576b228b2f8863ab44d`, MIT), read as data by the converter in `crates/provemap-engine/tests/detect/convert.rs`, never executed | language detection table; development and the bump procedure only ("Linguist data") |
 | `curl.exe` built into Windows (`%SystemRoot%\System32\curl.exe`) | ships with Windows | GET requests to `https://crates.io/api/v1/` only, for publication dates; version recorded in the change's `status.md` |
 
-Tools not in this table are not run (AGENTS.md), except comparison and evaluation tools under the next section.
-Tools installed with `cargo install` or npm follow the same 7-day version rule as dependencies.
+Tools not in this table are not run, and no other third-party code or binary either (corpus content, other downloaded
+tools, package install scripts, SQL from a corpus), except comparison and evaluation tools under the next section and
+what this file allows for reviewed corpora: this machine holds the owner's credentials and other projects (D-028). Tools
+installed with `cargo install` or npm follow the same 7-day version rule as dependencies.
+
+When isolation is needed, use only Microsoft Execution Containers (MXC); never Windows Sandbox or a virtual machine.
+Comparison and evaluation tools run under their conditions need none. MXC is a development and evaluation harness, never
+part of the product, usable only after the owner says this machine supports it and a trial run of MXC on a harmless
+command succeeds; until then, do not run what would need it. Inside MXC, run only what an approved plan or the owner
+allows.
 
 ## Linguist data
 
