@@ -1,6 +1,7 @@
 [CmdletBinding(DefaultParameterSetName = 'Test')]
 param(
     [Parameter(Mandatory, ParameterSetName = 'Test')][string]$EvidenceDirectory,
+    [Parameter(Mandatory, ParameterSetName = 'Arithmetic')][switch]$ArithmeticOnly,
     [Parameter(Mandatory, ParameterSetName = 'Child')][switch]$Child,
     [Parameter(Mandatory, ParameterSetName = 'Descendant')][switch]$Descendant
 )
@@ -45,11 +46,19 @@ $busy = @(20L, 200L) * 4
 Assert-Equal (Get-IndexDiagnosticLoad $before $atLimit 0).overloaded $false '25% boundary'
 Assert-Equal (Get-IndexDiagnosticLoad $before $aboveLimit 0).overloaded $true '26% boundary'
 Assert-Equal (Get-IndexDiagnosticLoad $before $busy 240).other_cpu_percent 20 'Job CPU subtraction'
-Assert-Equal (Get-IndexDiagnosticLoad $before $busy 330).other_cpu_percent 0 'Counter rounding below zero'
-$rejected = $false
-try { Get-IndexDiagnosticLoad $before $before 0 | Out-Null } catch { $rejected = $true }
-Assert-Equal $rejected $true 'Nonadvancing CPU counters'
+$overAccounted = Get-IndexDiagnosticLoad $before $busy 330
+Assert-Equal $overAccounted.diagnostic_other_cpu_percent 0 'Nonnegative diagnostic CPU load'
+Assert-Equal $overAccounted.sample_trusted $false 'Job CPU above sampled busy time'
+$idleOvershoot = Get-IndexDiagnosticLoad $before @(101L, 200L, 66L, 200L, 66L, 200L, 67L, 200L) 0
+Assert-Equal $idleOvershoot.cpus[0].idle_overshoot_100ns 1 'Retained per-CPU idle overshoot'
+Assert-Equal $idleOvershoot.cpus[0].diagnostic_busy_100ns 0 'Nonnegative per-CPU diagnostic busy time'
+Assert-Equal $idleOvershoot.diagnostic_other_cpu_percent 25.25 'Idle overshoot cannot mask another CPU'
+Assert-Equal $idleOvershoot.sample_trusted $false 'Idle overshoot cannot qualify a sample'
+Assert-Equal $idleOvershoot.other_cpu_percent $null 'Untrusted CPU load cannot be reported as observed'
+Assert-Equal (Get-IndexDiagnosticLoad $before $before 0).sample_trusted $false 'Nonadvancing CPU counters'
+Assert-Equal (Get-IndexDiagnosticLoad $before $busy -1).sample_trusted $false 'Backwards Job CPU accounting'
 'Load calculations passed.'
+if ($ArithmeticOnly) { return }
 
 if (-not [IO.Path]::IsPathFullyQualified($EvidenceDirectory)) { throw 'Expected an absolute evidence directory.' }
 $arguments = @{

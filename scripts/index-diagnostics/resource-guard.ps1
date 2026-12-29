@@ -16,33 +16,54 @@ function Get-IndexDiagnosticLoad {
 
     [long]$capacity = 0
     [long]$idle = 0
-    for ($i = 0; $i -lt 8; $i += 2) {
+    [long]$busy = 0
+    $canEstimate = $true
+    $overshoot = $false
+    $cpus = @(for ($i = 0; $i -lt 8; $i += 2) {
         $elapsed = $After[$i + 1] - $Before[$i + 1]
         $idleDelta = $After[$i] - $Before[$i]
+        $extraIdle = [Math]::Max(0L, $idleDelta - $elapsed)
+        $busyDelta = $null
         if ($elapsed -le 0 -or $idleDelta -lt 0) {
-            throw 'The selected CPU counter interval did not advance correctly.'
+            $canEstimate = $false
+        } else {
+            # PERF_100NSEC_TIMER_INV expresses busy time as elapsed minus idle.
+            # Limit diagnostic idle to this CPU's capacity before summing across cores.
+            $busyDelta = [Math]::Max(0L, $elapsed - $idleDelta)
+            $busy += $busyDelta
+            if ($extraIdle -gt 0) { $overshoot = $true }
         }
         $capacity += $elapsed
         $idle += $idleDelta
-    }
-    if ($JobCpuTime100ns -lt 0 -or $JobCpuTime100ns -gt $capacity) {
-        throw 'Job CPU accounting fell outside the sampled CPU capacity.'
-    }
-
-    # Do not round before deciding validity. Counters are sampled across different APIs.
-    $other = [Math]::Max(0L, $capacity - $idle - $JobCpuTime100ns)
+        [ordered]@{
+            cpu = 6 + ($i -shr 1)
+            elapsed_100ns = $elapsed
+            idle_100ns = $idleDelta
+            idle_overshoot_100ns = $extraIdle
+            diagnostic_busy_100ns = $busyDelta
+        }
+    })
+    $canEstimate = $canEstimate -and $JobCpuTime100ns -ge 0 -and $JobCpuTime100ns -le $capacity
+    # Different Windows accounting clocks can disagree near their granularity. The
+    # inverse timer publishes no error bound for this comparison with Job CPU time.
+    $trusted = $canEstimate -and -not $overshoot -and $JobCpuTime100ns -le $busy
+    $other = if ($canEstimate) { [Math]::Max(0L, $busy - $JobCpuTime100ns) } else { $null }
+    $percent = if ($canEstimate) { 100.0 * $other / $capacity } else { $null }
     return [ordered]@{
+        cpus = $cpus
         capacity_100ns = $capacity
         idle_100ns = $idle
         job_cpu_100ns = $JobCpuTime100ns
-        other_cpu_percent = 100.0 * $other / $capacity
-        overloaded = (4 * $other -gt $capacity)
+        sample_trusted = $trusted
+        diagnostic_other_cpu_percent = $percent
+        other_cpu_percent = if ($trusted) { $percent } else { $null }
+        overloaded = if ($trusted) { 4 * $other -gt $capacity } else { $null }
     }
 }
 
 function Write-IndexDiagnosticResourceRecord {
     param([IO.StreamWriter]$Writer, [System.Collections.IDictionary]$Record)
-    $Writer.WriteLine(($Record | ConvertTo-Json -Compress -Depth 4))
+    $Writer.WriteLine(($Record | ConvertTo-Json -Compress -Depth 5))
     $Writer.Flush()
 }
 
@@ -126,7 +147,7 @@ function Invoke-IndexDiagnosticGuard {
         try {
             Write-IndexDiagnosticResourceRecord $writer ([ordered]@{
                 kind = 'start'
-                schema = 'index-diagnostic-resource-1'
+                schema = 'index-diagnostic-resource-2'
                 started_utc = [DateTimeOffset]::UtcNow.ToString('o')
                 logical_cpus = @(6, 7, 8, 9)
                 job_commit_limit_bytes = 12GB
@@ -135,7 +156,9 @@ function Invoke-IndexDiagnosticGuard {
                 preflight_seconds = 5
                 periodic_seconds = 30
                 cpu_source = 'PDH Processor Information raw idle time; subtract Win32 Job total user and kernel time'
+                cpu_formula = 'PERF_100NSEC_TIMER_INV: https://learn.microsoft.com/en-us/windows/win32/wmisdk/monitoring-performance-data'
                 cpu_scope = 'aggregate capacity across four logical CPUs'
+                cpu_sample_policy = 'untrusted if counter time does not advance, idle is outside elapsed time, or Job CPU is outside sampled busy time'
                 cadence_clock = 'Stopwatch monotonic elapsed time'
                 monotonic_frequency_hz = [Diagnostics.Stopwatch]::Frequency
                 physical_memory_source = 'GlobalMemoryStatusEx.ullAvailPhys'
@@ -153,6 +176,7 @@ function Invoke-IndexDiagnosticGuard {
             } finally {
                 Write-IndexDiagnosticResourceRecord $writer $load
             }
+            if (-not $load.sample_trusted) { throw 'The preflight CPU sample cannot establish outside load.' }
             if ($load.overloaded) {
                 $result.status = 'invalid_load'
             } elseif ($load.available_physical_bytes -lt 4GB) {
@@ -194,6 +218,7 @@ function Invoke-IndexDiagnosticGuard {
                         } finally {
                             Write-IndexDiagnosticResourceRecord $writer $load
                         }
+                        if (-not $load.sample_trusted) { throw 'The CPU sample cannot establish outside load.' }
                         $before = $after
                         $cpuBefore = $cpuNext
                         if ($phase -eq 'end') { break }
