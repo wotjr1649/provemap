@@ -58,8 +58,9 @@ pull-request tier; what runs where is in "Test tiers" and "CI".
 3. The pull request is ready when the nightly gate (step 5) allows the merge and, where a review is required, the latest
    `Reviewer report` names the current head SHA and ends with `0 open findings`. Who may merge it is under "Who merges"
    below. A merge uses `gh pr merge --merge --match-head-commit <sha>`, so that a later push is not merged unseen.
-4. Before each push, run `git fetch`, check that `git diff --stat origin/main...HEAD` shows only intended files, and scan
-   the diff for secrets and host paths with a search that prints only file and line, never the matched text.
+4. Before each push, run the pre-push commands of "Commands" and `git fetch`, check that
+   `git diff --stat origin/main...HEAD` shows only intended files, and scan the diff for secrets and host paths with a
+   search that prints only file and line, never the matched text.
 5. **Nightly gate.** A nightly failure blocks the next merge (0002 spec B11) until it is fixed or the owner decides. A green `ci`
    does not carry this, because a nightly can fail after `ci` finished: immediately before the merge command, run
    `pwsh -NoProfile -File scripts/nightly-gate.ps1` (it reads the runs of `nightly.yml` on `main` with `gh`). The merge
@@ -91,8 +92,8 @@ pull-request tier; what runs where is in "Test tiers" and "CI".
 requires the `ci` check and is enforced for administrators (`gh api repos/wotjr1649/provemap/branches/main/protection`:
 `enforce_admins.enabled` is true and `ci` is among the required status checks; any other response, including 404 or
 403, means no protection); `ci` passed on the current head commit; a required review names that head commit and left no
-open finding; the nightly gate is clear at the merge; and nothing in the pull request needs the owner. Otherwise the
-owner approves the merge, and `ci` must still pass once it exists.
+open finding; `scripts/nightly-gate.ps1` (step 5) prints `CLEAR` at the merge; and nothing in the pull request needs the
+owner. Otherwise the owner approves the merge, and `ci` must still pass once it exists.
 
 **What needs the owner.** The owner's approval is needed to merge a pull request that touches any of these, whatever the
 checks and review say: `.github/`, `deny.toml`, `clippy.toml`, `.cargo/`, `rust-toolchain.toml`, `.gitignore`,
@@ -131,9 +132,9 @@ with `--ignore-scripts`).
 | `curl.exe` built into Windows (`%SystemRoot%\System32\curl.exe`) | ships with Windows | GET requests to `https://crates.io/api/v1/` only, for publication dates; version recorded in the change's `status.md` |
 
 Tools not in this table are not run, and no other third-party code or binary either (corpus content, other downloaded
-tools, package install scripts, SQL from a corpus), except comparison and evaluation tools under the next section and
-what this file allows for reviewed corpora: this machine holds the owner's credentials and other projects (D-028). Tools
-installed with `cargo install` or npm follow the same 7-day version rule as dependencies.
+tools, package install scripts, SQL from a corpus), except comparison and evaluation tools under "Comparison and
+evaluation tools" and what this file allows for reviewed corpora: this machine holds the owner's credentials and other
+projects (D-028). Tools installed with `cargo install` or npm follow the same 7-day version rule as dependencies.
 
 When isolation is needed, use only Microsoft Execution Containers (MXC); never Windows Sandbox or a virtual machine.
 Comparison and evaluation tools run under their conditions need none. MXC is a development and evaluation harness, never
