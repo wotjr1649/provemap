@@ -320,6 +320,14 @@ test fails, the rule is widened, never the test.
   scheduled work in `queue` is not covered by that: an earlier attempt's registration remains, and so does this attempt's when the refusal
   comes inside its publishing transaction, because the registration precedes extraction (`index.rs`, `attempt`).
 
+**Initial full scan.** The fixed built-in dispatch can select every site in a single read after writing the new facts
+into the transaction. This requires a normal full scan with default invalidation, enumeration and extraction controls,
+no pending or failed work, and a healthy database the current writer opened by creating its schema under the lease.
+The publishing transaction must still find version zero, no partition record and no graph rows before writing facts.
+Every resulting site then belongs to a file this attempt changed. Rule 1 selects all of them, and the other rules only
+select subsets of that same set. The common site-key map, resolver, edge validation and publication apply in both paths.
+A retry, a recovered database, a custom dispatch or a scan that lacks the initial conditions uses ordinary invalidation.
+
 **Development knobs (tests only).** `Indexer.enumeration` (`Sorted`, the default, or `Reversed`) sets the order in which a sweep takes the discovered entries, and `Indexer.workers` (`None`, the default pool, `Some(1)`, the calling thread, or `Some(n)`, a temporary pool of n threads) the number of extraction threads. They are not product settings and no command or protocol reaches them. The graph must not depend on either: the conformance test B5 rebuilds one tree under all four settings and requires identical dumps (spec B5).
 
 ## 4. Change detection

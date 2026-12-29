@@ -12,7 +12,7 @@ pub const RESOLVER_VERSION: u32 = 2;
 pub struct Markdown;
 
 pub fn mixed() -> Dispatch {
-    Dispatch::new(vec![
+    Dispatch::built_ins(vec![
         Box::new(crate::rust::Rust),
         Box::new(crate::tier1::go::extractor()),
         Box::new(crate::tier1::java::extractor()),
