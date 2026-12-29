@@ -207,6 +207,7 @@ fn index_diagnostics_preserve_safe_project_errors() {
         "missing USERPROFILE",
         "no repository, specify --root",
         "refused root",
+        "refused settings location or file",
     ] {
         for tracing in [false, true] {
             let mut command = fixture.cmd("index");
@@ -222,12 +223,16 @@ fn index_diagnostics_preserve_safe_project_errors() {
                 "no repository, specify --root" => {
                     command.current_dir(fixture.0.join("local"));
                 }
-                _ => {
+                "refused root" => {
                     command
                         .env("USERPROFILE", &fixture.0)
                         .arg("--root")
                         .arg(&fixture.0);
                 }
+                "refused settings location or file" => {
+                    command.env("PROVEMAP_HOME", fixture.0.join("한글"));
+                }
+                _ => unreachable!(),
             }
             let result = command.output().unwrap();
             assert_eq!(result.status.code(), Some(1));

@@ -92,6 +92,9 @@ enum SafeCliError {
     MissingUserProfile,
     NoRepository,
     RefusedRoot,
+    RefusedSettings,
+    WatcherStopped,
+    IndexingFailed,
 }
 
 impl SafeCliError {
@@ -101,6 +104,9 @@ impl SafeCliError {
             Self::MissingUserProfile => "missing USERPROFILE",
             Self::NoRepository => "no repository, specify --root",
             Self::RefusedRoot => "refused root",
+            Self::RefusedSettings => "refused settings location or file",
+            Self::WatcherStopped => "watcher stopped",
+            Self::IndexingFailed => "indexing failed",
         }
     }
 }
@@ -217,7 +223,7 @@ impl Project {
             .map(PathBuf::from)
             .unwrap_or_else(|| profile.join(".provemap"));
         let input = user_file(&home, &root, "settings.json", 65536)
-            .context("refused settings location or file")?;
+            .context(SafeCliError::RefusedSettings)?;
         let config = parse_settings(input.as_deref().unwrap_or(b"{}"))?;
         settings::install(config).map_err(SafeCliError::Settings)?;
         let id = data_dir::engine_id(settings::components());
@@ -309,13 +315,11 @@ impl Project {
         let result = runtime.block_on(async {
             tokio::select! {
             v=mcp::serve(self)=>v,
-            _=&mut ended=>Err(anyhow::anyhow!("watcher stopped"))
+            _=&mut ended=>Err(SafeCliError::WatcherStopped.into())
             }
         });
         stop.store(true, Ordering::Release);
-        handle
-            .join()
-            .map_err(|_| anyhow::anyhow!("indexing failed"))??;
+        handle.join().map_err(|_| SafeCliError::IndexingFailed)??;
         result
     }
     fn hook(&self) -> Result<()> {
