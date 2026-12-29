@@ -86,8 +86,35 @@ enum Event {
     UserPromptSubmit,
 }
 
+#[derive(Debug)]
+enum SafeCliError {
+    Settings(String),
+    MissingUserProfile,
+    NoRepository,
+    RefusedRoot,
+}
+
+impl SafeCliError {
+    fn message(&self) -> &str {
+        match self {
+            Self::Settings(message) => message,
+            Self::MissingUserProfile => "missing USERPROFILE",
+            Self::NoRepository => "no repository, specify --root",
+            Self::RefusedRoot => "refused root",
+        }
+    }
+}
+
+impl std::fmt::Display for SafeCliError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl std::error::Error for SafeCliError {}
+
 /// Decode strictly first. Only known schema names and fixed constraints may reach diagnostics.
-fn parse_settings(input: &[u8]) -> Result<settings::Settings> {
+fn parse_settings(input: &[u8]) -> Result<settings::Settings, SafeCliError> {
     serde_json::from_slice(input).map_err(|error| {
         let location = format!(
             "settings.json line {}, column {}",
@@ -96,7 +123,7 @@ fn parse_settings(input: &[u8]) -> Result<settings::Settings> {
         );
         let message = error.to_string();
         if message.starts_with("unknown field") {
-            return anyhow::anyhow!("{location}: unknown key, see settings-schema");
+            return SafeCliError::Settings(format!("{location}: unknown key, see settings-schema"));
         }
         if let Some(rest) = message.strip_prefix("duplicate field `") {
             let field = rest.split('`').next().unwrap_or("");
@@ -105,9 +132,9 @@ fn parse_settings(input: &[u8]) -> Result<settings::Settings> {
                     .to_string()
                     .contains(&format!("\"{field}\":"))
             {
-                return anyhow::anyhow!("{location}: duplicate key {field}");
+                return SafeCliError::Settings(format!("{location}: duplicate key {field}"));
             }
-            return anyhow::anyhow!("{location}: duplicate key");
+            return SafeCliError::Settings(format!("{location}: duplicate key"));
         }
         // A diagnostic-only parse cannot recover an invalid file or erase a duplicate.
         fn mismatch(schema: &Value, v: &Value, path: &str) -> Option<String> {
@@ -140,7 +167,7 @@ fn parse_settings(input: &[u8]) -> Result<settings::Settings> {
             .ok()
             .and_then(|v| mismatch(&settings::schema(), &v, "settings"))
             .unwrap_or_else(|| "expected strict JSON with bounded integer settings".into());
-        anyhow::anyhow!("{location}: {detail}")
+        SafeCliError::Settings(format!("{location}: {detail}"))
     })
 }
 
@@ -155,7 +182,8 @@ struct Project {
 }
 impl Project {
     fn open(dir: Option<PathBuf>, hook: bool, in_repository: bool) -> Result<Self> {
-        let profile = PathBuf::from(env::var_os("USERPROFILE").context("missing USERPROFILE")?);
+        let profile =
+            PathBuf::from(env::var_os("USERPROFILE").ok_or(SafeCliError::MissingUserProfile)?);
         let path = if let Some(p) = dir {
             std::path::absolute(p)?
         } else {
@@ -174,24 +202,24 @@ impl Project {
                     break;
                 }
             }
-            found.context("no repository, specify --root")?
+            found.ok_or(SafeCliError::NoRepository)?
         };
         local_path(&path)?;
         let root = Root::new(&path)?;
         let canonical = Root::new(&profile)?;
-        ensure!(
-            root.path().parent().is_some()
-                && fold_case(&root.path().to_string_lossy())
-                    != fold_case(&canonical.path().to_string_lossy()),
-            "refused root"
-        );
+        if root.path().parent().is_none()
+            || fold_case(&root.path().to_string_lossy())
+                == fold_case(&canonical.path().to_string_lossy())
+        {
+            return Err(SafeCliError::RefusedRoot.into());
+        }
         let home = env::var_os("PROVEMAP_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| profile.join(".provemap"));
         let input = user_file(&home, &root, "settings.json", 65536)
             .context("refused settings location or file")?;
         let config = parse_settings(input.as_deref().unwrap_or(b"{}"))?;
-        settings::install(config).map_err(anyhow::Error::msg)?;
+        settings::install(config).map_err(SafeCliError::Settings)?;
         let id = data_dir::engine_id(settings::components());
         let placement = if in_repository {
             Placement::InRepository
@@ -392,8 +420,14 @@ fn main() -> ExitCode {
                 _ => None,
             };
             #[cfg(feature = "index-diagnostics")]
-            if provemap_engine::diagnostics::shutdown_after_failure(placement) {
-                return ExitCode::FAILURE;
+            {
+                let safe = placement
+                    .map(|reason| reason.as_str())
+                    .or_else(|| e.downcast_ref::<SafeCliError>().map(SafeCliError::message))
+                    .unwrap_or("operation failed");
+                if provemap_engine::diagnostics::shutdown_after_failure(safe) {
+                    return ExitCode::FAILURE;
+                }
             }
             if let Some(reason) = placement {
                 eprintln!("provemap: {}", reason.as_str())

@@ -29,8 +29,8 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
 - For local indexing investigation, build `provemap` with `--features index-diagnostics` and run `index` or `serve`
   with `PROVEMAP_INDEX_DIAGNOSTICS=1`. A bounded queue feeds schema-1 JSON records prefixed with
   `provemap-index-diagnostic ` to a separate stderr writer. A complete capture ends with `trace_end` and zero
-  `dropped_records`. A stalled or closed sink can leave an incomplete capture. A CLI failure uses the same writer and
-  includes only a fixed message there. Times use monotonic nanoseconds within a
+  `dropped_records`. A stalled or closed sink can leave an incomplete capture. A CLI failure uses the same writer for
+  fixed or sanitized human-readable messages, outside the structured records. Times use monotonic nanoseconds within a
   process, with Unix nanoseconds for joining external observations. A native `watch_ready` records successful recursive
   root registration and a completed watcher pass. A batch's first and last accepted callbacks describe its admitted
   work collectively. A diagnostic

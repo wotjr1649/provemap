@@ -34,15 +34,12 @@ pub fn shutdown() {
     }
 }
 
-/// Reports a CLI failure through the diagnostic output worker when it is active.
-pub fn shutdown_after_failure(reason: Option<crate::data_dir::Reason>) -> bool {
+/// Reports a fixed or sanitized CLI message outside the structured records.
+pub fn shutdown_after_failure(message: &str) -> bool {
     let Some(output) = output() else {
         return false;
     };
-    let _ = output
-        .control
-        .failure
-        .set(reason.map_or("operation failed", |reason| reason.as_str()));
+    let _ = output.control.failure.set(message.to_owned());
     output.finish(EXIT_DRAIN);
     true
 }
@@ -74,7 +71,7 @@ struct Control {
     stopping: AtomicBool,
     abandoned: AtomicBool,
     dropped: AtomicU64,
-    failure: OnceLock<&'static str>,
+    failure: OnceLock<String>,
 }
 
 struct Output {
@@ -434,7 +431,11 @@ mod tests {
                 output.send(record());
             }
             assert_eq!(output.control.dropped.load(Ordering::Relaxed), 1);
-            output.control.failure.set("operation failed").unwrap();
+            output
+                .control
+                .failure
+                .set("operation failed".into())
+                .unwrap();
             if can_drain {
                 release.send(()).unwrap();
                 output.finish(Duration::from_secs(2));

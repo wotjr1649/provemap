@@ -199,6 +199,48 @@ fn index_diagnostics_preserve_cli_failure_status() {
     assert!(!stderr.contains("missing-root-fixture"));
 }
 
+#[cfg(feature = "index-diagnostics")]
+#[test]
+fn index_diagnostics_preserve_safe_project_errors() {
+    let fixture = Fixture::new();
+    for expected in [
+        "missing USERPROFILE",
+        "no repository, specify --root",
+        "refused root",
+    ] {
+        for tracing in [false, true] {
+            let mut command = fixture.cmd("index");
+            if tracing {
+                command.env("PROVEMAP_INDEX_DIAGNOSTICS", "1");
+            } else {
+                command.env_remove("PROVEMAP_INDEX_DIAGNOSTICS");
+            }
+            match expected {
+                "missing USERPROFILE" => {
+                    command.env_remove("USERPROFILE");
+                }
+                "no repository, specify --root" => {
+                    command.current_dir(fixture.0.join("local"));
+                }
+                _ => {
+                    command
+                        .env("USERPROFILE", &fixture.0)
+                        .arg("--root")
+                        .arg(&fixture.0);
+                }
+            }
+            let result = command.output().unwrap();
+            assert_eq!(result.status.code(), Some(1));
+            let stderr = std::str::from_utf8(&result.stderr).unwrap();
+            assert_eq!(
+                stderr.lines().next(),
+                Some(format!("provemap: {expected}").as_str())
+            );
+            assert!(!stderr.contains("한글"));
+        }
+    }
+}
+
 struct Server {
     child: Child,
     rx: Receiver<String>,
@@ -735,13 +777,29 @@ fn settings_diagnostics_and_line_numbers() {
         (r#"{"PRIVATE-FIELD":4}"#, "unknown key"),
     ] {
         f.settings(setting);
-        let err = f.cmd("index").output().unwrap();
+        let err = f
+            .cmd("index")
+            .env_remove("PROVEMAP_INDEX_DIAGNOSTICS")
+            .output()
+            .unwrap();
         assert!(!err.status.success());
         let text = String::from_utf8(err.stderr).unwrap();
         assert!(
             text.contains(expected) && !text.contains("PRIVATE-FIELD"),
             "{text}"
         );
+        #[cfg(feature = "index-diagnostics")]
+        {
+            let traced = f
+                .cmd("index")
+                .env("PROVEMAP_INDEX_DIAGNOSTICS", "1")
+                .output()
+                .unwrap();
+            assert_eq!(traced.status.code(), err.status.code());
+            let traced = String::from_utf8(traced.stderr).unwrap();
+            assert_eq!(traced.lines().next(), text.lines().next());
+            assert!(!traced.contains("PRIVATE-FIELD"));
+        }
     }
     f.settings("{}");
     assert_eq!(f.run("index")["ignored_settings"], json!([]));
