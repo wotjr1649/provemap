@@ -380,15 +380,22 @@ fn run() -> Result<u8> {
     Ok(0)
 }
 fn main() -> ExitCode {
-    let result = run();
-    #[cfg(feature = "index-diagnostics")]
-    provemap_engine::diagnostics::shutdown();
-    match result {
-        Ok(code) => ExitCode::from(code),
+    match run() {
+        Ok(code) => {
+            #[cfg(feature = "index-diagnostics")]
+            provemap_engine::diagnostics::shutdown();
+            ExitCode::from(code)
+        }
         Err(e) => {
-            if let Some(store::StoreError::Placement(p)) = e.downcast_ref::<store::StoreError>()
-                && let Some(reason) = p.reason()
-            {
+            let placement = match e.downcast_ref::<store::StoreError>() {
+                Some(store::StoreError::Placement(error)) => error.reason(),
+                _ => None,
+            };
+            #[cfg(feature = "index-diagnostics")]
+            if provemap_engine::diagnostics::shutdown_after_failure(placement) {
+                return ExitCode::FAILURE;
+            }
+            if let Some(reason) = placement {
                 eprintln!("provemap: {}", reason.as_str())
             } else if e.is::<store::StoreError>() || e.is::<std::io::Error>() {
                 eprintln!("provemap: operation failed")

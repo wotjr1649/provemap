@@ -162,6 +162,43 @@ fn index_diagnostics_preserve_cli_status() {
     assert!(!stderr.contains("hello"));
 }
 
+#[cfg(feature = "index-diagnostics")]
+#[test]
+fn index_diagnostics_preserve_cli_failure_status() {
+    let fixture = Fixture::new();
+    let before_activation = fixture
+        .cmd("index")
+        .env("PROVEMAP_INDEX_DIAGNOSTICS", "1")
+        .arg("--fixture-invalid-option")
+        .output()
+        .unwrap();
+    assert_eq!(before_activation.status.code(), Some(2));
+    let stderr = std::str::from_utf8(&before_activation.stderr).unwrap();
+    assert!(stderr.contains("error:"));
+    assert!(!stderr.contains("provemap-index-diagnostic"));
+
+    let failed = fixture
+        .cmd("index")
+        .env("PROVEMAP_INDEX_DIAGNOSTICS", "1")
+        .arg("--root")
+        .arg(fixture.0.join("missing-root-fixture"))
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    let stderr = std::str::from_utf8(&failed.stderr).unwrap();
+    let mut lines = stderr.lines();
+    assert_eq!(lines.next(), Some("provemap: operation failed"));
+    let mut records = lines.map(|line| -> Value {
+        serde_json::from_str(line.strip_prefix("provemap-index-diagnostic ").unwrap()).unwrap()
+    });
+    assert_eq!(records.next().unwrap()["event"], "cli_error");
+    let terminal = records.next().unwrap();
+    assert_eq!(terminal["event"], "trace_end");
+    assert_eq!(terminal["data"]["dropped_records"], 0);
+    assert!(records.next().is_none());
+    assert!(!stderr.contains("missing-root-fixture"));
+}
+
 struct Server {
     child: Child,
     rx: Receiver<String>,

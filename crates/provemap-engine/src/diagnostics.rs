@@ -34,6 +34,19 @@ pub fn shutdown() {
     }
 }
 
+/// Reports a CLI failure through the diagnostic output worker when it is active.
+pub fn shutdown_after_failure(reason: Option<crate::data_dir::Reason>) -> bool {
+    let Some(output) = output() else {
+        return false;
+    };
+    let _ = output
+        .control
+        .failure
+        .set(reason.map_or("operation failed", |reason| reason.as_str()));
+    output.finish(EXIT_DRAIN);
+    true
+}
+
 fn output() -> Option<&'static Output> {
     OUTPUT.get().and_then(Option::as_ref)
 }
@@ -61,6 +74,7 @@ struct Control {
     stopping: AtomicBool,
     abandoned: AtomicBool,
     dropped: AtomicU64,
+    failure: OnceLock<&'static str>,
 }
 
 struct Output {
@@ -153,6 +167,24 @@ fn write_records(
             }
             break;
         }
+    }
+    if control.stopping.load(Ordering::Acquire)
+        && !control.abandoned.load(Ordering::Acquire)
+        && let Some(failure) = control.failure.get()
+    {
+        sink.write_all(format!("provemap: {failure}\n").as_bytes())?;
+        if control.abandoned.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        write(
+            &mut sink,
+            epoch,
+            Record {
+                event: "cli_error",
+                stamp: Stamp::capture(),
+                fields: json!({"outcome": "error"}),
+            },
+        )?;
     }
     if control.stopping.load(Ordering::Acquire) && !control.abandoned.load(Ordering::Acquire) {
         write(
@@ -354,10 +386,11 @@ mod tests {
     }
 
     #[test]
-    fn index_diagnostics_queue_reports_drops_while_sink_pauses() {
+    fn index_diagnostics_failure_does_not_block_on_full_output() {
         struct PausedSink {
             gate: Option<(mpsc::Sender<()>, Receiver<()>)>,
             bytes: Arc<Mutex<Vec<u8>>>,
+            closed: mpsc::Sender<()>,
         }
         impl Write for PausedSink {
             fn write(&mut self, data: &[u8]) -> io::Result<usize> {
@@ -373,39 +406,62 @@ mod tests {
                 Ok(())
             }
         }
-
-        let bytes = Arc::new(Mutex::new(Vec::new()));
-        let (at_write, waiting) = mpsc::channel();
-        let (release, resume) = mpsc::channel();
-        let output = Output::new(PausedSink {
-            gate: Some((at_write, resume)),
-            bytes: Arc::clone(&bytes),
-        })
-        .unwrap();
-        let record = || Record {
-            event: "fixture",
-            stamp: Stamp::capture(),
-            fields: json!({}),
-        };
-        output.send(record());
-        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
-        for _ in 0..=RECORD_CAPACITY {
-            output.send(record());
+        impl Drop for PausedSink {
+            fn drop(&mut self) {
+                let _ = self.closed.send(());
+            }
         }
-        assert_eq!(output.control.dropped.load(Ordering::Relaxed), 1);
-        release.send(()).unwrap();
-        output.finish(Duration::from_secs(2));
-        let bytes = bytes.lock().unwrap();
-        let text = std::str::from_utf8(&bytes).unwrap();
-        assert_eq!(text.lines().count(), RECORD_CAPACITY + 2);
-        let last = text
-            .lines()
-            .last()
-            .unwrap()
-            .strip_prefix("provemap-index-diagnostic ")
+
+        for can_drain in [false, true] {
+            let bytes = Arc::new(Mutex::new(Vec::new()));
+            let (at_write, waiting) = mpsc::channel();
+            let (release, resume) = mpsc::channel();
+            let (closed, finished) = mpsc::channel();
+            let output = Output::new(PausedSink {
+                gate: Some((at_write, resume)),
+                bytes: Arc::clone(&bytes),
+                closed,
+            })
             .unwrap();
-        let terminal: Value = serde_json::from_str(last).unwrap();
-        assert_eq!(terminal["event"], "trace_end");
-        assert_eq!(terminal["data"]["dropped_records"], 1);
+            let record = || Record {
+                event: "fixture",
+                stamp: Stamp::capture(),
+                fields: json!({}),
+            };
+            output.send(record());
+            waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+            for _ in 0..=RECORD_CAPACITY {
+                output.send(record());
+            }
+            assert_eq!(output.control.dropped.load(Ordering::Relaxed), 1);
+            output.control.failure.set("operation failed").unwrap();
+            if can_drain {
+                release.send(()).unwrap();
+                output.finish(Duration::from_secs(2));
+            } else {
+                output.finish(Duration::ZERO);
+                assert!(output.control.abandoned.load(Ordering::Acquire));
+                release.send(()).unwrap();
+            }
+            finished.recv_timeout(Duration::from_secs(2)).unwrap();
+            let bytes = bytes.lock().unwrap();
+            let text = std::str::from_utf8(&bytes).unwrap();
+            if can_drain {
+                let lines: Vec<_> = text.lines().collect();
+                assert_eq!(lines.len(), RECORD_CAPACITY + 4);
+                assert_eq!(lines[RECORD_CAPACITY + 1], "provemap: operation failed");
+                let parse = |line: &str| -> Value {
+                    serde_json::from_str(line.strip_prefix("provemap-index-diagnostic ").unwrap())
+                        .unwrap()
+                };
+                assert_eq!(parse(lines[RECORD_CAPACITY + 2])["event"], "cli_error");
+                let terminal = parse(lines[RECORD_CAPACITY + 3]);
+                assert_eq!(terminal["event"], "trace_end");
+                assert_eq!(terminal["data"]["dropped_records"], 1);
+            } else {
+                assert_eq!(text.lines().count(), 1);
+                assert!(!text.contains("trace_end"));
+            }
+        }
     }
 }
