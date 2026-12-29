@@ -3488,11 +3488,11 @@ fn identity_is_unchanged_by_the_status() {
     );
     assert_eq!(
         hash,
-        "1951d0b255d4c3ebe2b80559bf2f12d653ba9f97557b0566c219d753a42ac36a"
+        "8ddebd6cc15831e7de0eef6ba41f5b6303268dd70c96936a4339fe3fcbf13097"
     );
     assert_eq!(
         history.lines().count(),
-        18,
+        19,
         "Tier 1 appends the identity with the Python, Go and Java extractors and resolvers; the JavaScript transition, the end of stored configuration text, the recursion bounds, the reading of `cfg_attr`, file roles and marked locals, test ranges that ignore `cfg_attr`, dotted dependency keys, the TypeScript reading below an ignored directory, and the file-level declarations of the Tier 1 languages append one more each"
     );
     assert!(history.lines().last().unwrap().starts_with(&hash));
