@@ -141,9 +141,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: cargo-test-windows-2025-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
+          key: cargo-test-deps-windows-2025-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
           restore-keys: |
-            cargo-test-windows-2025-
+            cargo-test-deps-windows-2025-
       # rustup installs the toolchain that rust-toolchain.toml pins.
       - name: Toolchain
         run: rustup toolchain install
@@ -169,9 +169,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: cargo-test-windows-2025-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
+          key: cargo-test-deps-windows-2025-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
           restore-keys: |
-            cargo-test-windows-2025-
+            cargo-test-deps-windows-2025-
       # rustup installs the toolchain that rust-toolchain.toml pins.
       - name: Toolchain
         run: rustup toolchain install
@@ -188,8 +188,16 @@ jobs:
       # A test that runs over 60 seconds is named in a warning; it does not fail the job.
       - name: Test (rest half)
         run: ./scripts/run-tests.ps1 -Part rest
-      - name: Save cargo cache
+      # The test cache holds what Cargo built of the external dependencies only: the workspace's own packages are compiled
+      # again after a restore anyway. After every check and only before a save; a failure here fails nothing, and then
+      # nothing is saved, so this key never holds the whole target.
+      - name: Remove the workspace's own build results
+        id: clean
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        run: cargo clean -p provemap -p provemap-engine -p provemap-eval --locked
+      - name: Save cargo cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' && steps.clean.outcome == 'success' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

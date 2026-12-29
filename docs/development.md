@@ -294,8 +294,11 @@ the static review remain of that barrier. A tool that cannot meet one is not run
 - **Cache.** Cargo's registry index and cache, the git database and `target` are restored by `actions/cache/restore` on
   every run and saved by `actions/cache/save` only on a push to `main` (never by a pull request) and only when the key
   was not found (`questions` saves none: it restores what the `differential` leg of `eval` saves); keys name the job
-  group, the runner image and the hash of `rust-toolchain.toml`, `Cargo.lock` and `.cargo/config.toml`. Cargo checks its own fingerprints, and every command still runs on a hit. The first run of a
-  new workflow is cold; the budget is judged on cold runs.
+  group, the runner image and the hash of `rust-toolchain.toml`, `Cargo.lock` and `.cargo/config.toml`. The test cache
+  holds the build results of external dependencies only: before its save `test-rest` runs `cargo clean -p` for the three
+  workspace packages, and when that fails it saves nothing and the job's result is unchanged. Cargo checks its own
+  fingerprints, and every command still runs on a hit. The first run of a new workflow is cold; the budget is judged on
+  cold runs.
 - **cargo-deny** is installed from the official release asset recorded in "Tools", verified against the pinned SHA-256
   before it is extracted; there is no fallback to another version or source. A new version follows the 7-day rule and
   records its digest.
