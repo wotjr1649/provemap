@@ -95,6 +95,71 @@ impl Drop for Fixture {
         }
     }
 }
+
+#[test]
+fn index_diagnostics_preserve_cli_status() {
+    let fixture = Fixture::new();
+    let off = fixture
+        .cmd("index")
+        .env_remove("PROVEMAP_INDEX_DIAGNOSTICS")
+        .output()
+        .unwrap();
+    let requested = fixture
+        .cmd("index")
+        .arg("--full")
+        .env("PROVEMAP_INDEX_DIAGNOSTICS", "1")
+        .output()
+        .unwrap();
+    assert!(off.status.success(), "{off:?}");
+    assert!(off.stderr.is_empty(), "{off:?}");
+    assert!(requested.status.success(), "{requested:?}");
+    let off: Value = serde_json::from_slice(&off.stdout).unwrap();
+    let on: Value = serde_json::from_slice(&requested.stdout).unwrap();
+    assert_eq!(off["index_state"], "ready");
+    assert_eq!(off["graph_version"], on["graph_version"]);
+    for field in [
+        "index_state",
+        "files",
+        "languages",
+        "edge_counts",
+        "pending",
+    ] {
+        assert!(off.get(field).is_some(), "{field}");
+        assert_eq!(off[field], on[field], "{field}");
+    }
+
+    let stderr = std::str::from_utf8(&requested.stderr).unwrap();
+    if !cfg!(feature = "index-diagnostics") {
+        assert!(stderr.is_empty(), "{stderr}");
+        return;
+    }
+    let traces: Vec<Value> = stderr
+        .lines()
+        .map(|line| {
+            let body = line.strip_prefix("provemap-index-diagnostic ").unwrap();
+            serde_json::from_str(body).unwrap()
+        })
+        .collect();
+    assert!(traces.iter().all(|record| record["schema"] == 1));
+    let publication = traces
+        .iter()
+        .find(|record| {
+            record["event"] == "commit" && record["data"]["graph_version"] == on["graph_version"]
+        })
+        .unwrap();
+    assert_eq!(publication["data"]["db_epoch"], on["db_epoch"]);
+    let attempt = traces
+        .iter()
+        .find(|trace| trace["event"] == "attempt")
+        .unwrap();
+    assert_eq!(attempt["data"]["id"], publication["data"]["attempt_id"]);
+    assert!(attempt["data"]["phases_ns"]["discovery_walk"].is_u64());
+    assert!(attempt["data"]["phases_ns"]["sql_write_facts"].is_u64());
+    assert!(!stderr.contains("한글"));
+    assert!(!stderr.contains("main.rs"));
+    assert!(!stderr.contains("hello"));
+}
+
 struct Server {
     child: Child,
     rx: Receiver<String>,
@@ -108,8 +173,11 @@ impl Drop for Server {
 }
 impl Server {
     fn launch(f: &Fixture, modern: bool) -> Self {
-        let mut child = f
-            .cmd("serve")
+        Self::launch_command(f.cmd("serve"), modern)
+    }
+
+    fn launch_command(mut command: Command, modern: bool) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -168,6 +236,78 @@ impl Server {
         let r = self.rpc("tools/call", json!({"name":name,"arguments":args}));
         assert_eq!(r["isError"], true, "{r}");
     }
+}
+
+#[cfg(feature = "index-diagnostics")]
+#[test]
+fn index_diagnostics_bind_mcp_reply_to_snapshot() {
+    let fixture = Fixture::new();
+    fixture.run("index");
+    let arguments = json!({"query": "hello"});
+    let mut off_command = fixture.cmd("serve");
+    off_command.env_remove("PROVEMAP_INDEX_DIAGNOSTICS");
+    let mut off = Server::launch_command(off_command, false);
+    fixture.ready();
+    let off_answer = off.explore(arguments.clone());
+    drop(off);
+
+    let mut on_command = fixture.cmd("serve");
+    on_command
+        .env("PROVEMAP_INDEX_DIAGNOSTICS", "1")
+        .env(
+            "PROVEMAP_INDEX_DIAGNOSTICS_PATHS",
+            r#"["main.rs","src.ts"]"#,
+        )
+        .stderr(Stdio::piped());
+    let mut on = Server::launch_command(on_command, false);
+    let stderr = on.child.stderr.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            if tx.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let next_record = |event: &str| -> Value {
+        let until = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let line = rx
+                .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                .unwrap_or_else(|error| panic!("missing {event} trace: {error}"));
+            let body = line
+                .strip_prefix("provemap-index-diagnostic ")
+                .expect("trace record");
+            let record: Value = serde_json::from_str(body).expect("trace JSON");
+            if record["event"] == event {
+                return record;
+            }
+        }
+    };
+    let ready = next_record("watch_ready");
+    assert_eq!(ready["data"]["selector_status"], "configured");
+    assert_eq!(ready["data"]["target_count"], 2);
+    let batch = next_record("watch_batch");
+    assert_eq!(batch["data"]["id"], ready["data"]["batch_id"]);
+    let target = &batch["data"]["result"]["targets"][0];
+    assert_eq!(target["matched_notifications"], 0);
+    assert!(target["first_notification_unix_ns"].is_null());
+    let status = fixture.run("status");
+    let on_answer = on.explore(arguments);
+    assert_eq!(off_answer, on_answer);
+    let query = next_record("mcp_query");
+    let call = next_record("mcp_call");
+    assert_eq!(query["data"]["parent_id"], call["data"]["id"]);
+    assert_eq!(call["data"]["result"]["request_id"], 1);
+    assert_eq!(query["data"]["result"]["db_epoch"], status["db_epoch"]);
+    assert_eq!(
+        query["data"]["result"]["graph_version"],
+        status["graph_version"]
+    );
+    assert!(query["data"]["phases_ns"]["mcp_answer_snapshot"].is_u64());
+    assert!(call["data"]["phases_ns"]["blocking_worker_wait"].is_u64());
+    drop(on);
+    reader.join().unwrap();
 }
 #[test]
 fn settings_and_placement() {

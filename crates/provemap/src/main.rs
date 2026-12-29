@@ -327,6 +327,10 @@ impl Project {
 }
 fn run() -> Result<u8> {
     let cli = Cli::parse();
+    #[cfg(feature = "index-diagnostics")]
+    if matches!(cli.action, Action::Index { .. } | Action::Serve { .. }) {
+        provemap_engine::diagnostics::enable_from_env();
+    }
     match cli.action {
         Action::Index { root, full } => {
             return Project::open(root, false, cli.in_repository)?.index(full);

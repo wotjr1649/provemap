@@ -24,6 +24,8 @@ pub fn explore(
     changed: &[String],
     wait_ms: u64,
 ) -> Result<query::answer::Reply> {
+    #[cfg(feature = "index-diagnostics")]
+    let mut trace = provemap_engine::diagnostics::Activity::start("mcp_query");
     // a space or a line end around a query is no part of the name
     let text = text.trim();
     ensure!(
@@ -32,7 +34,7 @@ pub fn explore(
     );
     ensure!(changed.len() <= MAX_FRESH_PATHS, "invalid limit");
     let mut reader = project.reader().map_err(no_graph)?;
-    let (answer, _) = read_fresh_with(
+    let (answer, _freshness) = read_fresh_with(
         &mut reader,
         &project.root,
         changed,
@@ -41,6 +43,16 @@ pub fn explore(
         |c, seen| query::answer::answer(c, &project.root, &project.cache, text, view, seen),
     )
     .map_err(no_graph)?;
+    #[cfg(feature = "index-diagnostics")]
+    if let Some(trace) = &mut trace {
+        trace.finish(json!({
+            "outcome": "ok",
+            "db_epoch": provemap_engine::diagnostics::graph_epoch(&answer.db_epoch),
+            "graph_version": answer.graph_version,
+            "reached": answer.reached,
+            "unconfirmed_paths": _freshness.pending.len(),
+        }));
+    }
     Ok(answer.value)
 }
 

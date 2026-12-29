@@ -675,6 +675,10 @@ impl R<'_> {
         if let Some(c) = self.files.borrow().get(file) {
             return Ok(c.clone());
         }
+        #[cfg(feature = "index-diagnostics")]
+        let _measurement = crate::diagnostics::phase("rust_file_context_rebuild");
+        #[cfg(feature = "index-diagnostics")]
+        crate::diagnostics::count("rust_file_context_rebuilds", 1);
         #[cfg(test)]
         CONTEXTS_COMPUTED.set(CONTEXTS_COMPUTED.get() + 1);
         let mut ctx = FileCtx::default();

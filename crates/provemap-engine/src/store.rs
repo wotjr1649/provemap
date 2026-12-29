@@ -920,41 +920,80 @@ impl Writer {
     }
 
     fn checkpoint_above(&self, version: u64, limit: u64) -> Result<bool> {
-        let maintain = || -> Result<bool> {
+        #[cfg(feature = "index-diagnostics")]
+        let mut diagnostic = crate::diagnostics::Activity::start("checkpoint");
+        #[cfg(feature = "index-diagnostics")]
+        let (mut wal_bytes, mut wal_frames, mut checkpointed_frames) = (None, None, None);
+        let maintenance = (|| -> Result<bool> {
             let wal = match std::fs::metadata(self.dir.join("graph.db-wal")) {
                 Ok(meta) => meta.len(),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
                 Err(e) => return Err(e.into()),
             };
+            #[cfg(feature = "index-diagnostics")]
+            {
+                wal_bytes = Some(wal);
+            }
             if wal <= limit {
                 return Ok(false);
             }
-            Ok(self
-                .conn
-                .query_row("PRAGMA wal_checkpoint(RESTART)", [], |row| {
-                    row.get::<_, i64>(0)
-                })?
-                != 0)
-        };
-        match maintain() {
+            Ok(index_measure!(
+                "checkpoint_restart",
+                self.conn
+                    .query_row("PRAGMA wal_checkpoint(RESTART)", [], |row| {
+                        #[cfg(feature = "index-diagnostics")]
+                        if diagnostic.is_some() {
+                            wal_frames = row.get::<_, i64>(1).ok().filter(|&frames| frames >= 0);
+                            checkpointed_frames =
+                                row.get::<_, i64>(2).ok().filter(|&frames| frames >= 0);
+                        }
+                        row.get::<_, i64>(0)
+                    })
+            )? != 0)
+        })();
+        let result = match maintenance {
             Err(error) if error.is_busy() => Ok(true),
             Err(error) => Err(StoreError::Maintenance {
                 version,
                 error: Box::new(error),
             }),
             Ok(busy) => Ok(busy),
+        };
+        #[cfg(feature = "index-diagnostics")]
+        if let Some(trace) = &mut diagnostic {
+            trace.finish(serde_json::json!({
+                "outcome": match &result {
+                    Err(_) => "error",
+                    Ok(true) => "deferred",
+                    Ok(false) if wal_bytes.is_some_and(|bytes| bytes <= limit) => "below_threshold",
+                    Ok(false) => "ok",
+                },
+                "graph_version": version,
+                "wal_bytes": wal_bytes,
+                "wal_frames": wal_frames,
+                "checkpointed_frames": checkpointed_frames,
+            }));
         }
+        result
     }
 
     /// Starts a write transaction (`BEGIN IMMEDIATE`). Dropping it uncommitted rolls it back.
     pub fn begin(&mut self) -> Result<WriteTxn<'_>> {
         self.confirm_cleanup()?;
-        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        index_measure!("sql_begin", self.conn.execute_batch("BEGIN IMMEDIATE"))?;
+        #[cfg(feature = "index-diagnostics")]
+        let diagnostic = crate::diagnostics::enabled().then(|| TransactionDiagnostic {
+            id: crate::diagnostics::next_id(),
+            row_changes: self.conn.total_changes(),
+            pages: graph_pages(&self.conn),
+        });
         Ok(WriteTxn {
             failed: false,
             writer: self,
             touched: BTreeSet::new(),
             done: false,
+            #[cfg(feature = "index-diagnostics")]
+            diagnostic,
         })
     }
 
@@ -968,16 +1007,17 @@ impl Writer {
             return Ok(());
         }
         let tx = self.begin()?;
-        if replace {
-            tx.conn().execute("DELETE FROM queue", [])?;
-        }
-        let mut insert = tx
-            .conn()
-            .prepare_cached("INSERT OR IGNORE INTO queue (path) VALUES (?1)")?;
-        for path in paths {
-            insert.execute([path])?;
-        }
-        drop(insert);
+        index_measure!("sql_write_queue", {
+            if replace {
+                tx.conn().execute("DELETE FROM queue", [])?;
+            }
+            let mut insert = tx
+                .conn()
+                .prepare_cached("INSERT OR IGNORE INTO queue (path) VALUES (?1)")?;
+            for path in paths {
+                insert.execute([path])?;
+            }
+        });
         tx.finish()
     }
 }
@@ -1004,6 +1044,51 @@ mod tests {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[cfg(feature = "index-diagnostics")]
+    #[test]
+    fn index_diagnostics_reports_rollback() {
+        use std::process::Command;
+
+        if std::env::var_os("PROVEMAP_TEST_DIAGNOSTICS_CHILD").is_some() {
+            let fixture = TestStore::new();
+            let mut writer = Writer::open(&fixture.0).unwrap().unwrap();
+            crate::diagnostics::enable_from_env();
+            let mut transaction = writer.begin().unwrap();
+            transaction
+                .set_meta("diag_fixture", "private fixture text")
+                .unwrap();
+            drop(transaction);
+            assert!(writer.meta("diag_fixture").unwrap().is_none());
+            assert_eq!(writer.graph_version().unwrap(), 0);
+            return;
+        }
+
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "store::tests::index_diagnostics_reports_rollback",
+            ])
+            .env("PROVEMAP_INDEX_DIAGNOSTICS", "1")
+            .env("PROVEMAP_TEST_DIAGNOSTICS_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        let stderr = std::str::from_utf8(&child.stderr).unwrap();
+        let records: Vec<serde_json::Value> = stderr
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("provemap-index-diagnostic ")
+                    .map(|body| serde_json::from_str(body).unwrap())
+            })
+            .collect();
+        assert_eq!(records.len(), 1, "{stderr}");
+        assert_eq!(records[0]["event"], "transaction_aborted");
+        assert_eq!(records[0]["data"]["autocommit"], true);
+        assert_eq!(records[0]["data"]["sqlite_row_changes"], 1);
+        assert!(!stderr.contains("diag_fixture"));
+        assert!(!stderr.contains("private fixture text"));
     }
 
     fn deny_sql(conn: &Connection, deny: bool) {
@@ -1273,6 +1358,24 @@ pub struct WriteTxn<'a> {
     /// A step failed: its partial writes stay in the transaction, so `commit` refuses it.
     failed: bool,
     done: bool,
+    #[cfg(feature = "index-diagnostics")]
+    diagnostic: Option<TransactionDiagnostic>,
+}
+
+#[cfg(feature = "index-diagnostics")]
+struct TransactionDiagnostic {
+    id: u64,
+    row_changes: u64,
+    pages: Option<i64>,
+}
+
+#[cfg(feature = "index-diagnostics")]
+fn graph_pages(conn: &Connection) -> Option<i64> {
+    index_measure!(
+        "diagnostic_page_sample",
+        conn.query_row("PRAGMA main.page_count", [], |row| row.get(0))
+            .ok()
+    )
 }
 
 impl WriteTxn<'_> {
@@ -1307,7 +1410,7 @@ impl WriteTxn<'_> {
 
     /// Records the git `HEAD` the version was built from.
     pub fn set_head(&mut self, head: Option<&str>) -> Result<()> {
-        let result = self.set_head_inner(head);
+        let result = index_measure!("sql_write_metadata", self.set_head_inner(head));
         self.track(result)
     }
 
@@ -1333,6 +1436,8 @@ impl WriteTxn<'_> {
     }
 
     pub(crate) fn clear_work(&mut self, paths: &BTreeSet<String>) -> Result<()> {
+        #[cfg(feature = "index-diagnostics")]
+        let _measurement = crate::diagnostics::phase("sql_write_queue");
         let mut stmt = self
             .conn()
             .prepare_cached("DELETE FROM queue WHERE path = ?1")?;
@@ -1345,6 +1450,8 @@ impl WriteTxn<'_> {
     /// Gives rows the size and write time their unchanged files have now, so that neither the next sweep nor an answer
     /// reads them again. A dump holds neither.
     pub(crate) fn restat(&mut self, rows: &[(String, u64, i64)]) -> Result<()> {
+        #[cfg(feature = "index-diagnostics")]
+        let _measurement = crate::diagnostics::phase("sql_write_metadata");
         let mut stmt = self
             .conn()
             .prepare_cached("UPDATE files SET size = ?2, mtime_ns = ?3 WHERE path = ?1")?;
@@ -1356,6 +1463,8 @@ impl WriteTxn<'_> {
 
     /// Sets a `meta` value the indexer keeps with the version (such as `walk_inputs`).
     pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
+        #[cfg(feature = "index-diagnostics")]
+        let _measurement = crate::diagnostics::phase("sql_write_metadata");
         let result = self
             .conn()
             .execute(
@@ -1502,11 +1611,15 @@ impl WriteTxn<'_> {
     }
 
     pub(crate) fn silence(&mut self, s: &crate::model::SiteKey) -> Result<()> {
-        let result = clear_edge(self.conn(), s, true);
+        #[cfg(feature = "index-diagnostics")]
+        self.measure_prior_result(s, None);
+        let result = index_measure!("sql_write_edges", clear_edge(self.conn(), s, true));
         self.track(result)
     }
 
     fn set_edge_inner(&mut self, edge: &Edge) -> Result<()> {
+        #[cfg(feature = "index-diagnostics")]
+        let validation = crate::diagnostics::phase("edge_validation");
         edge.check().map_err(invalid)?;
         let s = &edge.site;
         let c = self.conn();
@@ -1544,6 +1657,13 @@ impl WriteTxn<'_> {
                 return Err(invalid(format!("edge target is not a symbol: {t:?}")));
             }
         }
+        #[cfg(feature = "index-diagnostics")]
+        {
+            drop(validation);
+            self.measure_prior_result(s, Some(edge));
+        }
+        #[cfg(feature = "index-diagnostics")]
+        let _measurement = crate::diagnostics::phase("sql_write_edges");
         clear_edge(c, s, false)?;
         c.prepare_cached(
             "INSERT INTO edges (site_path, site_start, site_end, site_kind, kind, status, reason, decider, count)
@@ -1572,6 +1692,86 @@ impl WriteTxn<'_> {
             )?;
         }
         Ok(())
+    }
+
+    #[cfg(feature = "index-diagnostics")]
+    fn measure_prior_result(&self, site: &crate::model::SiteKey, edge: Option<&Edge>) {
+        use crate::diagnostics;
+        if self.diagnostic.is_none() || diagnostics::activity_id().is_none() {
+            return;
+        }
+        let result = if self.touched.contains(&site.path) {
+            "prior_result_replaced_site"
+        } else {
+            match index_measure!(
+                "diagnostic_edge_compare",
+                self.prior_result_matches(site, edge)
+            ) {
+                Ok(Some(true)) => "unchanged_results",
+                Ok(Some(false)) => "changed_results",
+                Ok(None) => "no_prior_result",
+                Err(_) => "prior_result_sample_errors",
+            }
+        };
+        diagnostics::count(result, 1);
+    }
+
+    #[cfg(feature = "index-diagnostics")]
+    fn prior_result_matches(
+        &self,
+        site: &crate::model::SiteKey,
+        edge: Option<&Edge>,
+    ) -> Result<Option<bool>> {
+        let params = params![site.path, site.span.start, site.span.end, site.kind];
+        let conn = self.conn();
+        if conn
+            .prepare_cached(
+                "SELECT silent FROM sites WHERE path=?1 AND start=?2 AND end=?3 AND kind=?4",
+            )?
+            .query_row(params, |row| row.get::<_, bool>(0))
+            .optional()?
+            == Some(true)
+        {
+            return Ok(Some(edge.is_none()));
+        }
+        let mut lookup = conn.prepare_cached(
+            "SELECT kind,status,reason,decider,count FROM edges
+             WHERE site_path=?1 AND site_start=?2 AND site_end=?3 AND site_kind=?4",
+        )?;
+        let header_matches = lookup
+            .query_row(params, |row| {
+                let Some(edge) = edge else {
+                    return Ok(false);
+                };
+                Ok(row.get::<_, String>(0)? == edge.kind.as_str()
+                    && row.get::<_, String>(1)? == edge.status.as_str()
+                    && row.get::<_, Option<String>>(2)?.as_deref()
+                        == edge.reason.map(|r| r.as_str())
+                    && row.get::<_, String>(3)? == edge.decider
+                    && row.get::<_, Option<u32>>(4)? == edge.count)
+            })
+            .optional()?;
+        let Some(true) = header_matches else {
+            return Ok(header_matches);
+        };
+        let edge = edge.expect("matched an edge header");
+        let mut lookup = conn.prepare_cached(
+            "SELECT path,kind,qualified_name,ordinal FROM edge_targets
+             WHERE site_path=?1 AND site_start=?2 AND site_end=?3 AND site_kind=?4",
+        )?;
+        let targets = lookup
+            .query_map(params, |r| {
+                Ok(crate::model::SymbolKey {
+                    path: r.get(0)?,
+                    kind: r.get(1)?,
+                    qualified_name: r.get(2)?,
+                    ordinal: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+        Ok(Some(
+            targets.len() == edge.targets.len() && edge.targets.iter().all(|t| targets.contains(t)),
+        ))
     }
 
     fn set_head_inner(&mut self, head: Option<&str>) -> Result<()> {
@@ -1606,6 +1806,8 @@ impl WriteTxn<'_> {
             ));
         }
         let c = &self.writer.conn;
+        #[cfg(feature = "index-diagnostics")]
+        let validation = crate::diagnostics::phase("commit_validation");
         for path in &self.touched {
             let unresolved: i64 = c.query_row(
                 "SELECT count(*) FROM sites s WHERE s.path = ?1 AND s.silent=0 AND NOT EXISTS (SELECT 1 FROM edges e WHERE
@@ -1641,37 +1843,100 @@ impl WriteTxn<'_> {
                 )));
             }
         }
-        let version = read_version(c)?.1 + 1;
-        c.execute(
-            "UPDATE meta SET value = ?1 WHERE key = 'graph_version'",
-            [version as i64],
-        )?;
-        c.execute(
-            "UPDATE meta SET value = ?1 WHERE key = 'commit_time_ms'",
-            [now_ms()],
-        )?;
+        #[cfg(feature = "index-diagnostics")]
+        drop(validation);
+        let (_epoch, previous) = read_version(c)?;
+        let version = previous + 1;
+        index_measure!("sql_write_metadata", {
+            c.execute(
+                "UPDATE meta SET value = ?1 WHERE key = 'graph_version'",
+                [version as i64],
+            )?;
+            c.execute(
+                "UPDATE meta SET value = ?1 WHERE key = 'commit_time_ms'",
+                [now_ms()],
+            )?;
+        });
+        #[cfg(feature = "index-diagnostics")]
+        self.finish_inner(Some((&_epoch, version)))?;
+        #[cfg(not(feature = "index-diagnostics"))]
         self.finish_inner()?;
         Ok(version)
     }
 
     pub(crate) fn finish(mut self) -> Result<()> {
+        #[cfg(feature = "index-diagnostics")]
+        return self.finish_inner(None);
+        #[cfg(not(feature = "index-diagnostics"))]
         self.finish_inner()
     }
 
-    fn finish_inner(&mut self) -> Result<()> {
-        self.conn().execute_batch("COMMIT")?;
+    fn finish_inner(
+        &mut self,
+        #[cfg(feature = "index-diagnostics")] version: Option<(&str, u64)>,
+    ) -> Result<()> {
+        #[cfg(feature = "index-diagnostics")]
+        let pages_after = self
+            .diagnostic
+            .as_ref()
+            .and_then(|_| graph_pages(self.conn()));
+        #[cfg(feature = "index-diagnostics")]
+        let before = crate::diagnostics::Stamp::now();
+        index_measure!("sql_commit", self.conn().execute_batch("COMMIT"))?;
+        #[cfg(feature = "index-diagnostics")]
+        let after = crate::diagnostics::Stamp::now();
         self.done = true;
+        #[cfg(feature = "index-diagnostics")]
+        if let (Some(trace), Some(before), Some(after)) = (&self.diagnostic, before, after) {
+            use crate::diagnostics;
+            diagnostics::emit(
+                "commit",
+                after,
+                serde_json::json!({
+                    "attempt_id": diagnostics::activity_id(),
+                    "transaction_id": trace.id,
+                    "db_epoch": version.and_then(|(epoch, _)| diagnostics::graph_epoch(epoch)),
+                    "graph_version": version.map(|(_, version)| version),
+                    "sql_commit_ns": after.since_ns(before),
+                    "sqlite_row_changes": self.conn().total_changes().saturating_sub(trace.row_changes),
+                    "db_pages_before": trace.pages,
+                    "db_pages_after": pages_after,
+                }),
+            );
+        }
         Ok(())
     }
 }
 
 impl Drop for WriteTxn<'_> {
     fn drop(&mut self) {
-        if !self.done
-            && !self.writer.conn.is_autocommit()
-            && let Err(e) = self.writer.conn.execute_batch("ROLLBACK")
-        {
-            self.writer.rollback_error = Some(e);
+        if !self.done {
+            #[cfg(feature = "index-diagnostics")]
+            let rows = self.diagnostic.as_ref().map(|trace| {
+                self.writer
+                    .conn
+                    .total_changes()
+                    .saturating_sub(trace.row_changes)
+            });
+            if !self.writer.conn.is_autocommit()
+                && let Err(e) =
+                    index_measure!("sql_rollback", self.writer.conn.execute_batch("ROLLBACK"))
+            {
+                self.writer.rollback_error = Some(e);
+            }
+            #[cfg(feature = "index-diagnostics")]
+            if let (Some(trace), Some(now)) = (&self.diagnostic, crate::diagnostics::Stamp::now()) {
+                crate::diagnostics::emit(
+                    "transaction_aborted",
+                    now,
+                    serde_json::json!({
+                        "attempt_id": crate::diagnostics::activity_id(),
+                        "transaction_id": trace.id,
+                        "sqlite_row_changes": rows,
+                        "autocommit": self.writer.conn.is_autocommit(),
+                    }),
+                );
+            }
         }
     }
 }
