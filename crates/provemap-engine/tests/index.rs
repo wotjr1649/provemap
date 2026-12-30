@@ -2,6 +2,7 @@
 
 mod common;
 mod git_support;
+mod initial_incremental;
 
 use common::{dump, full_dump, indexer, put, rust_indexer, tmp};
 use git_support::git;
