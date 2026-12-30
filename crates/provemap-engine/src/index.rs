@@ -177,6 +177,11 @@ mod pass {
 }
 pub(crate) use pass::Pass;
 
+mod initial_selection {
+    /// Only the engine can opt a dispatcher into the initial site selection.
+    pub struct BuiltIns;
+}
+
 /// A language's extractor and resolver. [Extractor::extract] runs on worker threads (architecture §10).
 pub trait Extractor: Sync {
     /// The partition this extractor owns: the language id its `files`, `symbols` and `sites` rows carry (architecture §5).
@@ -321,6 +326,10 @@ pub trait Extractor: Sync {
     fn members(&self) -> Vec<&dyn Extractor> {
         vec![]
     }
+    #[doc(hidden)]
+    fn built_in_initial_selection(&self, _: initial_selection::BuiltIns) -> bool {
+        false
+    }
     /// Rule 5: sites whose looked-up path refers to a file that was added, removed or renamed (`files`), or whose
     /// declaration of a file changed.
     fn path_dependents(
@@ -368,6 +377,7 @@ pub struct Dispatch {
     members: Vec<Arc<dyn Extractor + Send>>,
     /// Per member, in the same order: the paths the other members own.
     foreign: Vec<Foreign>,
+    built_ins: bool,
 }
 
 impl Dispatch {
@@ -398,7 +408,18 @@ impl Dispatch {
                 }) as Foreign
             })
             .collect();
-        Dispatch { members, foreign }
+        Dispatch {
+            members,
+            foreign,
+            built_ins: false,
+        }
+    }
+
+    /// The product's fixed extractors. A caller's dispatch may have invalidation hooks with side effects.
+    pub(crate) fn built_ins(members: Vec<Box<dyn Extractor + Send>>) -> Dispatch {
+        let mut dispatch = Self::new(members);
+        dispatch.built_ins = true;
+        dispatch
     }
 
     fn owner_member(&self, path: &str) -> Option<&(dyn Extractor + Send)> {
@@ -453,6 +474,9 @@ fn partition_scope<'a>(
 impl Extractor for Dispatch {
     fn name(&self) -> &'static str {
         "dispatch"
+    }
+    fn built_in_initial_selection(&self, _: initial_selection::BuiltIns) -> bool {
+        self.built_ins
     }
     fn owner(&self, path: &str) -> Option<&'static str> {
         self.owner_member(path).and_then(|m| m.owner(path))
@@ -847,6 +871,7 @@ struct Attempt {
     paths: BTreeSet<String>,
     failed: FailedInputs,
     spellings: BTreeMap<String, Vec<String>>,
+    tracked_unknown: bool,
 }
 
 impl Attempt {
@@ -1034,12 +1059,12 @@ impl<E: Extractor> Indexer<E> {
     /// A full stat sweep: files whose size or modification time differ from the index, or from the read that last found
     /// a file unchanged or binary, are read and hashed; files no longer discovered are removed. On an empty graph this is the full build.
     pub fn sweep(&mut self) -> store::Result<Report> {
-        self.run_attempt(&[], true, true, false, &mut || true)
+        self.run_attempt_in_mode(&[], true, true, false, &mut || true, true)
     }
 
     /// A sweep that hashes every file, as after a git `HEAD` change (architecture §3 step 2).
     pub fn rehash(&mut self) -> store::Result<Report> {
-        self.run_attempt(&[], true, true, true, &mut || true)
+        self.run_attempt_in_mode(&[], true, true, true, &mut || true, true)
     }
 
     /// The git `HEAD` of the root's repository as `.git/HEAD` holds it, stored with each version (§4).
@@ -1068,9 +1093,22 @@ impl<E: Extractor> Indexer<E> {
         force_hash: bool,
         resync: &mut dyn FnMut() -> bool,
     ) -> store::Result<Report> {
+        self.run_attempt_in_mode(paths, sweep, retry_head, force_hash, resync, false)
+    }
+
+    fn run_attempt_in_mode(
+        &mut self,
+        paths: &[String],
+        sweep: bool,
+        retry_head: bool,
+        force_hash: bool,
+        resync: &mut dyn FnMut() -> bool,
+        allow_initial: bool,
+    ) -> store::Result<Report> {
         #[cfg(feature = "index-diagnostics")]
         let mut trace = crate::diagnostics::Activity::start("attempt");
-        let result = self.run_attempt_inner(paths, sweep, retry_head, force_hash, resync);
+        let result =
+            self.run_attempt_inner(paths, sweep, retry_head, force_hash, resync, allow_initial);
         #[cfg(feature = "index-diagnostics")]
         if let Some(trace) = &mut trace {
             let result = match &result {
@@ -1101,8 +1139,9 @@ impl<E: Extractor> Indexer<E> {
         retry_head: bool,
         force_hash: bool,
         resync: &mut dyn FnMut() -> bool,
+        allow_initial: bool,
     ) -> store::Result<Report> {
-        let result = self.attempt(paths, sweep, retry_head, force_hash, resync);
+        let result = self.attempt(paths, sweep, retry_head, force_hash, resync, allow_initial);
         let mut report = match result {
             Ok(report) => report,
             Err(error) => {
@@ -1137,7 +1176,10 @@ impl<E: Extractor> Indexer<E> {
         retry_head: bool,
         force_hash: bool,
         resync: &mut dyn FnMut() -> bool,
+        allow_initial: bool,
     ) -> store::Result<Report> {
+        // Consume the creation evidence even if this attempt fails before registering any work.
+        let created_empty = self.writer.take_created_empty();
         index_measure!("partition_validation", self.check_partitions())?;
         if self.discovery_observed {
             self.discovery_pending()?;
@@ -1146,6 +1188,18 @@ impl<E: Extractor> Indexer<E> {
         let mut new = old.clone();
         let stored = self.writer.files()?;
         let mut queued = self.writer.queued()?;
+        let initial = allow_initial
+            && created_empty
+            && self
+                .extractor
+                .built_in_initial_selection(initial_selection::BuiltIns)
+            && self.invalidation == Invalidation::default()
+            && self.enumeration == Enumeration::default()
+            && self.workers.is_none()
+            && self.batch_bytes == crate::settings::get().workers.read_batch_bytes
+            && old == Progress::default()
+            && stored.is_empty()
+            && queued.is_empty();
         let head_id = path_identity(HEAD_PATH);
         let head_scheduled = queued.iter().any(|path| path_identity(path) == head_id);
         let known: BTreeMap<String, &str> = queued
@@ -1248,6 +1302,7 @@ impl<E: Extractor> Indexer<E> {
             restats,
             paths: attempted,
             failed,
+            tracked_unknown,
             ..
         } = attempt;
         skipped.extend(attempted_skips);
@@ -1289,7 +1344,23 @@ impl<E: Extractor> Indexer<E> {
                 id == head_id || (full || attempted.contains(&id)) && !failed_paths.contains(&id)
             })
             .collect();
-        let report = self.apply(changes, restats, skipped, head, inputs, &old, new, &clear)?;
+        let initial = initial
+            && full
+            && recorded.is_none()
+            && new.failed_inputs.is_empty()
+            && new.rehash_owed.is_none()
+            && !tracked_unknown
+            && skipped.iter().all(|(_, reason)| {
+                matches!(
+                    reason.as_str(),
+                    "binary" | "too_large" | "unsupported_encoding"
+                )
+            })
+            && restats.is_empty()
+            && changes.values().all(Option::is_some);
+        let report = self.apply(
+            changes, restats, skipped, head, inputs, &old, new, &clear, initial,
+        )?;
         if full {
             self.writer.record_sweep(&report.skipped)?;
         }
@@ -1466,6 +1537,7 @@ impl<E: Extractor> Indexer<E> {
                 packages
             }
         };
+        attempt.tracked_unknown = rules.tracked_unknown().is_some();
         let inputs = self.walk_inputs(
             None,
             &probed,
@@ -1989,6 +2061,7 @@ impl<E: Extractor> Indexer<E> {
         old: &Progress,
         new: Progress,
         clear: &BTreeSet<String>,
+        initial: bool,
     ) -> store::Result<Report> {
         skipped.sort();
         skipped.dedup();
@@ -2041,37 +2114,28 @@ impl<E: Extractor> Indexer<E> {
         }
         // read inside the publishing transaction: a record lost since the attempt began is Corrupt here (rolled back), and
         // only a graph never published (version 0) is stamped
-        if store::partitions_record(tx.conn())?.is_none() {
+        let new_partitions = store::partitions_record(tx.conn())?.is_none();
+        if new_partitions {
             tx.set_meta("partitions", &partitions)?;
         }
-        let before = index_measure!(
-            "invalidation",
-            symbol_rows(&self.extractor, tx.conn(), &paths)
-        )?;
+        let initial = initial && old_inputs.is_none() && new_partitions && tx.graph_is_empty()?;
         #[cfg(feature = "index-diagnostics")]
-        let classify = crate::diagnostics::phase("invalidation");
-        // files added or removed, and those read before and not now or the reverse
-        let (mut files, mut reread) = (vec![], vec![]);
-        for (path, change) in &changes {
-            let status: Option<String> = tx
-                .conn()
-                .query_row(
-                    "SELECT parse_status FROM files WHERE path = ?1",
-                    [path],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            match (status, change) {
-                (Some(status), Some(facts)) => {
-                    if (status == "ok") != (facts.file.parse_status == "ok") {
-                        reread.push(path.clone());
-                    }
-                }
-                _ => files.push(path.clone()),
-            }
+        {
+            crate::diagnostics::count("initial_site_selection", u64::from(initial));
+            crate::diagnostics::count("invalidation_file_queries", 0);
+            crate::diagnostics::count("invalidation_symbol_queries", 0);
+            crate::diagnostics::count("site_selection_queries", 0);
         }
-        #[cfg(feature = "index-diagnostics")]
-        drop(classify);
+        let before = if initial {
+            None
+        } else {
+            Some(read_invalidation_before(
+                &self.extractor,
+                tx.conn(),
+                &paths,
+                &changes,
+            )?)
+        };
         index_measure!("sql_write_facts", {
             for (path, change) in &changes {
                 match change {
@@ -2080,159 +2144,34 @@ impl<E: Extractor> Indexer<E> {
                 }
             }
         });
-        #[cfg(feature = "index-diagnostics")]
-        let invalidation = crate::diagnostics::phase("invalidation");
-        let after = symbol_rows(&self.extractor, tx.conn(), &paths)?;
-        let keys: BTreeSet<&SymbolKey> = before.keys().chain(after.keys()).collect();
-        let mut changed = vec![];
-        for key in keys {
-            let (b, a) = (before.get(key), after.get(key));
-            if b != a {
-                changed.push(SymbolChange {
-                    key,
-                    before: b,
-                    after: a,
-                });
-            }
-        }
-        let conn = tx.conn();
-        let members = members_of(&self.extractor);
         let owner = |p: &str| self.extractor.owner(p);
-        let rust_module_paths_changed =
-            rules.paths && !proof_changed && crate::rust::module_paths_changed(conn, &files)?;
-        let mut sites: BTreeMap<SiteKey, SiteRow> = BTreeMap::new();
-        if members.iter().any(|m| m.name() == "markdown") && !proof_changed && !paths.is_empty() {
-            // Reach conditional uses as well as proven ones. Rule 6 alone misses absent targets.
-            let mut looked_up = std::collections::HashSet::new();
-            if rules.paths {
-                looked_up.extend(paths.iter().map(|p| fold_case(p)));
-                for p in &files {
-                    if let Some((root, _)) = p.split_once('/') {
-                        looked_up.insert(format!("{}/", fold_case(root)));
-                    }
-                }
-            }
-            let mut names = BTreeSet::new();
-            if rules.names {
-                for delta in &changed {
-                    for sym in delta.before.into_iter().chain(delta.after) {
-                        names.insert(sym.0.as_str());
-                    }
-                }
-            }
-            // Rust proof reads both module declarations and the presence of competing module files.
-            let rust_context = rust_module_paths_changed
-                || (rules.names && changed.iter().any(|d| owner(&d.key.path) == Some("rust")))
-                || (rules.paths && files.iter().any(|p| owner(p) == Some("rust")));
-            let mut docs = BTreeMap::new();
-            load_sites(
-                conn,
-                "SELECT path,start,end,kind,name,qualifier FROM sites WHERE language='markdown'",
-                [],
-                &mut docs,
-            )?;
-            sites.extend(docs.into_iter().filter(|(key, s)| {
-                !changes.contains_key(&key.path)
-                    && crate::markdown::affected(s, &looked_up, &names, rust_context)
-            }));
-        }
-        if rules.changed_files {
-            for p in &paths {
-                load_sites(
-                    conn,
-                    "SELECT path, start, end, kind, name, qualifier FROM sites WHERE path = ?1",
-                    [p],
-                    &mut sites,
+        let sites = match before {
+            Some(before) => select_invalidated_sites(
+                &self.extractor,
+                tx.conn(),
+                &changes,
+                &paths,
+                before,
+                &inputs_changed,
+                rules,
+                proof_changed,
+            )?,
+            None => {
+                // Every stored site was just written for a changed path. Rule 1 already reaches this
+                // whole set, so the other rules cannot add any keys. Use the same row decoder and map
+                // as ordinary invalidation to preserve deduplication and iteration by SiteKey.
+                // With no old walk inputs, rule 4 would reach every partition before importers run,
+                // so the ordinary selector would not populate any resolver caches.
+                let mut sites = BTreeMap::new();
+                index_measure!(
+                    "invalidation",
+                    load_sites(tx.conn(), ALL_SITES, [], &mut sites)
                 )?;
+                sites
             }
-        }
-        // An unproven input re-resolves every site of every partition (O-5 scope is engine-wide, S4-6).
-        if proof_changed {
-            load_sites(
-                conn,
-                "SELECT path, start, end, kind, name, qualifier FROM sites",
-                [],
-                &mut sites,
-            )?;
-        }
-        for m in &members {
-            let name = m.name();
-            let (mine, mine_files) = partition_scope(&owner, *m, rules.shares, &changed, &files);
-            let (_, mine_reread) = partition_scope(&owner, *m, rules.shares, &[], &reread);
-            let mut reach = Reach {
-                every: name == "rust" && rust_module_paths_changed,
-                ..Reach::default()
-            };
-            let some = !mine.is_empty() || !mine_files.is_empty() || !mine_reread.is_empty();
-            if rules.inputs
-                && (inputs_changed.contains(name)
-                    // an input whose symbols, which hold all that resolution reads of it, are unchanged keeps every answer:
-                    // one that cannot be read or is too large to hold has none
-                    || paths.iter().any(|p| {
-                        owner(p) == Some(name)
-                            && m.resolution_input(p)
-                            && (files.contains(p) || changed.iter().any(|c| c.key.path == *p))
-                    }))
-            {
-                reach.every = true;
-            }
-            if rules.paths && some && !reach.every {
-                reach.add(m.path_dependents(conn, &mine, &mine_files)?);
-            }
-            // what only its own file can see reaches that file alone (rule 1)
-            let (mine, exports) = m.seen(mine, &before, &after);
-            if rules.exports && some && !reach.every {
-                let touched = [mine_files, mine_reread].concat();
-                reach.add(match self.extractor.foreign_of(name) {
-                    Some(foreign) => m.importers_in(conn, &exports, &touched, foreign)?,
-                    None => m.importers(conn, &exports, &touched)?,
-                });
-            }
-            if reach.every {
-                load_sites(
-                    conn,
-                    "SELECT path, start, end, kind, name, qualifier FROM sites WHERE language = ?1",
-                    [name],
-                    &mut sites,
-                )?;
-            }
-            if !reach.every {
-                for path in &reach.files {
-                    load_sites(
-                        conn,
-                        "SELECT path, start, end, kind, name, qualifier FROM sites WHERE path = ?1 AND language = ?2",
-                        [path.as_str(), name],
-                        &mut sites,
-                    )?;
-                }
-            }
-            // rule 2, and the names rules 3 and 5 add
-            let mut names: BTreeSet<String> = if rules.names {
-                mine.iter()
-                    .flat_map(|c| c.before.into_iter().chain(c.after))
-                    .map(|r| r.0.clone())
-                    .collect()
-            } else {
-                BTreeSet::new()
-            };
-            names.extend(std::mem::take(&mut reach.names));
-            sites_named(conn, &names, name, &mut sites)?;
-        }
-        if rules.targets {
-            for p in &paths {
-                load_sites(
-                    conn,
-                    "SELECT DISTINCT s.path, s.start, s.end, s.kind, s.name, s.qualifier FROM edge_targets t JOIN sites s
-                     ON s.path = t.site_path AND s.start = t.site_start AND s.end = t.site_end AND s.kind = t.site_kind
-                     WHERE t.path = ?1",
-                    [p],
-                    &mut sites,
-                )?;
-            }
-        }
+        };
         #[cfg(feature = "index-diagnostics")]
         {
-            drop(invalidation);
             crate::diagnostics::count("selected_sites", sites.len() as u64);
             for counter in [
                 "resolver_calls",
@@ -2325,6 +2264,216 @@ impl<E: Extractor> Indexer<E> {
     }
 }
 
+const ALL_SITES: &str = "SELECT path, start, end, kind, name, qualifier FROM sites";
+
+struct InvalidationBefore {
+    before: SymbolRows,
+    files: Vec<String>,
+    reread: Vec<String>,
+}
+
+fn read_invalidation_before(
+    extractor: &impl Extractor,
+    conn: &Connection,
+    paths: &[String],
+    changes: &Changes,
+) -> store::Result<InvalidationBefore> {
+    let before = index_measure!("invalidation", symbol_rows(extractor, conn, paths))?;
+    #[cfg(feature = "index-diagnostics")]
+    let classify = crate::diagnostics::phase("invalidation");
+    #[cfg(feature = "index-diagnostics")]
+    crate::diagnostics::count("invalidation_file_queries", paths.len() as u64);
+    // files added or removed, and those read before and not now or the reverse
+    let (mut files, mut reread) = (vec![], vec![]);
+    for (path, change) in changes {
+        let status: Option<String> = conn
+            .query_row(
+                "SELECT parse_status FROM files WHERE path = ?1",
+                [path],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match (status, change) {
+            (Some(status), Some(facts)) => {
+                if (status == "ok") != (facts.file.parse_status == "ok") {
+                    reread.push(path.clone());
+                }
+            }
+            _ => files.push(path.clone()),
+        }
+    }
+    #[cfg(feature = "index-diagnostics")]
+    drop(classify);
+    Ok(InvalidationBefore {
+        before,
+        files,
+        reread,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_invalidated_sites(
+    extractor: &impl Extractor,
+    conn: &Connection,
+    changes: &Changes,
+    paths: &[String],
+    before: InvalidationBefore,
+    inputs_changed: &BTreeSet<String>,
+    rules: Invalidation,
+    proof_changed: bool,
+) -> store::Result<BTreeMap<SiteKey, SiteRow>> {
+    #[cfg(feature = "index-diagnostics")]
+    let _invalidation = crate::diagnostics::phase("invalidation");
+    let InvalidationBefore {
+        before,
+        files,
+        reread,
+    } = before;
+    let after = symbol_rows(extractor, conn, paths)?;
+    let keys: BTreeSet<&SymbolKey> = before.keys().chain(after.keys()).collect();
+    let mut changed = vec![];
+    for key in keys {
+        let (b, a) = (before.get(key), after.get(key));
+        if b != a {
+            changed.push(SymbolChange {
+                key,
+                before: b,
+                after: a,
+            });
+        }
+    }
+    let members = members_of(extractor);
+    let owner = |p: &str| extractor.owner(p);
+    let rust_module_paths_changed =
+        rules.paths && !proof_changed && crate::rust::module_paths_changed(conn, &files)?;
+    let mut sites: BTreeMap<SiteKey, SiteRow> = BTreeMap::new();
+    if members.iter().any(|m| m.name() == "markdown") && !proof_changed && !paths.is_empty() {
+        // Reach conditional uses as well as proven ones. Rule 6 alone misses absent targets.
+        let mut looked_up = std::collections::HashSet::new();
+        if rules.paths {
+            looked_up.extend(paths.iter().map(|p| fold_case(p)));
+            for p in &files {
+                if let Some((root, _)) = p.split_once('/') {
+                    looked_up.insert(format!("{}/", fold_case(root)));
+                }
+            }
+        }
+        let mut names = BTreeSet::new();
+        if rules.names {
+            for delta in &changed {
+                for sym in delta.before.into_iter().chain(delta.after) {
+                    names.insert(sym.0.as_str());
+                }
+            }
+        }
+        // Rust proof reads both module declarations and the presence of competing module files.
+        let rust_context = rust_module_paths_changed
+            || (rules.names && changed.iter().any(|d| owner(&d.key.path) == Some("rust")))
+            || (rules.paths && files.iter().any(|p| owner(p) == Some("rust")));
+        let mut docs = BTreeMap::new();
+        load_sites(
+            conn,
+            "SELECT path,start,end,kind,name,qualifier FROM sites WHERE language='markdown'",
+            [],
+            &mut docs,
+        )?;
+        sites.extend(docs.into_iter().filter(|(key, s)| {
+            !changes.contains_key(&key.path)
+                && crate::markdown::affected(s, &looked_up, &names, rust_context)
+        }));
+    }
+    if rules.changed_files {
+        for p in paths {
+            load_sites(
+                conn,
+                "SELECT path, start, end, kind, name, qualifier FROM sites WHERE path = ?1",
+                [p],
+                &mut sites,
+            )?;
+        }
+    }
+    // An unproven input re-resolves every site of every partition (O-5 scope is engine-wide, S4-6).
+    if proof_changed {
+        load_sites(conn, ALL_SITES, [], &mut sites)?;
+    }
+    for m in &members {
+        let name = m.name();
+        let (mine, mine_files) = partition_scope(&owner, *m, rules.shares, &changed, &files);
+        let (_, mine_reread) = partition_scope(&owner, *m, rules.shares, &[], &reread);
+        let mut reach = Reach {
+            every: name == "rust" && rust_module_paths_changed,
+            ..Reach::default()
+        };
+        let some = !mine.is_empty() || !mine_files.is_empty() || !mine_reread.is_empty();
+        if rules.inputs
+            && (inputs_changed.contains(name)
+                // an input whose symbols, which hold all that resolution reads of it, are unchanged keeps every answer:
+                // one that cannot be read or is too large to hold has none
+                || paths.iter().any(|p| {
+                    owner(p) == Some(name)
+                        && m.resolution_input(p)
+                        && (files.contains(p) || changed.iter().any(|c| c.key.path == *p))
+                }))
+        {
+            reach.every = true;
+        }
+        if rules.paths && some && !reach.every {
+            reach.add(m.path_dependents(conn, &mine, &mine_files)?);
+        }
+        // what only its own file can see reaches that file alone (rule 1)
+        let (mine, exports) = m.seen(mine, &before, &after);
+        if rules.exports && some && !reach.every {
+            let touched = [mine_files, mine_reread].concat();
+            reach.add(match extractor.foreign_of(name) {
+                Some(foreign) => m.importers_in(conn, &exports, &touched, foreign)?,
+                None => m.importers(conn, &exports, &touched)?,
+            });
+        }
+        if reach.every {
+            load_sites(
+                conn,
+                "SELECT path, start, end, kind, name, qualifier FROM sites WHERE language = ?1",
+                [name],
+                &mut sites,
+            )?;
+        }
+        if !reach.every {
+            for path in &reach.files {
+                load_sites(
+                    conn,
+                    "SELECT path, start, end, kind, name, qualifier FROM sites WHERE path = ?1 AND language = ?2",
+                    [path.as_str(), name],
+                    &mut sites,
+                )?;
+            }
+        }
+        // rule 2, and the names rules 3 and 5 add
+        let mut names: BTreeSet<String> = if rules.names {
+            mine.iter()
+                .flat_map(|c| c.before.into_iter().chain(c.after))
+                .map(|r| r.0.clone())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        names.extend(std::mem::take(&mut reach.names));
+        sites_named(conn, &names, name, &mut sites)?;
+    }
+    if rules.targets {
+        for p in paths {
+            load_sites(
+                conn,
+                "SELECT DISTINCT s.path, s.start, s.end, s.kind, s.name, s.qualifier FROM edge_targets t JOIN sites s
+                 ON s.path = t.site_path AND s.start = t.site_start AND s.end = t.site_end AND s.kind = t.site_kind
+                 WHERE t.path = ?1",
+                [p],
+                &mut sites,
+            )?;
+        }
+    }
+    Ok(sites)
+}
+
 /// What rule 2 compares of a symbol key: name, visibility, attributes, signature and parent (kind, qualified name and
 /// ordinal). An impl item's key is named by its self type, so only the parent tells which impl block, inherent or of
 /// which trait, holds it.
@@ -2343,6 +2492,8 @@ fn symbol_rows(
     conn: &Connection,
     paths: &[String],
 ) -> store::Result<BTreeMap<SymbolKey, SymbolRow>> {
+    #[cfg(feature = "index-diagnostics")]
+    crate::diagnostics::count("invalidation_symbol_queries", paths.len() as u64);
     let mut out = BTreeMap::new();
     let mut stmt =
         conn.prepare("SELECT path, kind, qualified_name, ordinal, name, visibility, attributes, signature, parent_kind, parent_qualified_name, parent_ordinal, name_start FROM symbols WHERE path = ?1")?;
@@ -2431,6 +2582,8 @@ fn load_sites<P: rusqlite::Params>(
     params: P,
     into: &mut BTreeMap<SiteKey, SiteRow>,
 ) -> store::Result<()> {
+    #[cfg(feature = "index-diagnostics")]
+    crate::diagnostics::count("site_selection_queries", 1);
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map(params, |r| {
         let key = SiteKey {

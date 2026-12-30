@@ -644,6 +644,7 @@ pub struct Writer {
     conn: Connection,
     dir: PathBuf,
     _lease: Lease,
+    created_empty: bool,
     rollback_error: Option<rusqlite::Error>,
     /// The pin of a placed writer; declared last so it is released after the connection and the lease.
     _pin: Option<Admitted>,
@@ -698,16 +699,16 @@ impl Writer {
         // Under the lease, before anything writes (finishing a reset, a read/write connection's checkpoint on close): a
         // readable database of another identity is refused as found. Unreadable, damaged or absent files take the recovery
         // and creation paths below.
-        if db_path(dir).exists()
-            && let Err(e @ StoreError::Invalid(_)) = connect(dir)
-        {
+        let existed = db_path(dir).exists();
+        if existed && let Err(e @ StoreError::Invalid(_)) = connect(dir) {
             return Err(e);
         }
-        if dir.join(RESET_MARK).exists() {
+        let interrupted_reset = dir.join(RESET_MARK).exists();
+        if interrupted_reset {
             // a replacement of a damaged database was interrupted: finish it
             replace_db(dir)?;
         }
-        let conn = match Self::open_db(dir) {
+        let (conn, created_empty) = match Self::open_db(dir) {
             Err(e) if is_corrupt(&e) => {
                 let raw = Connection::open(db_path(dir))?;
                 raw.busy_timeout(Duration::from_millis(
@@ -718,7 +719,7 @@ impl Writer {
                     drop(raw);
                     replace_db(dir)?;
                 }
-                Self::open_db(dir)?
+                (Self::open_db(dir)?.0, false)
             }
             other => other?,
         };
@@ -730,12 +731,13 @@ impl Writer {
             conn,
             dir: dir.to_path_buf(),
             _lease: lease,
+            created_empty: created_empty && !existed && !interrupted_reset,
             rollback_error: None,
             _pin: pin,
         }))
     }
 
-    fn open_db(dir: &Path) -> Result<Connection> {
+    fn open_db(dir: &Path) -> Result<(Connection, bool)> {
         let mut conn = Connection::open(db_path(dir))?;
         conn.busy_timeout(Duration::from_millis(
             crate::settings::get().storage.busy_timeout_ms,
@@ -788,15 +790,21 @@ impl Writer {
             tx.commit()?;
         }
         read_version(&conn)?;
-        Ok(conn)
+        Ok((conn, exists == 0))
     }
 
     /// Empties a damaged database in place and starts it again with a new `db_epoch`, keeping the lease. On error
     /// the writer keeps its old connection and may try again.
     pub fn rebuild(&mut self) -> Result<()> {
+        self.created_empty = false;
         reset_db(&self.conn)?;
-        self.conn = Self::open_db(&self.dir)?;
+        self.conn = Self::open_db(&self.dir)?.0;
         Ok(())
+    }
+
+    /// The first attempt can use this lease's creation of an empty graph as evidence.
+    pub(crate) fn take_created_empty(&mut self) -> bool {
+        std::mem::take(&mut self.created_empty)
     }
 
     /// Removal hints can arrive while the directory is being deleted. Look up the last
@@ -1117,6 +1125,33 @@ mod tests {
     }
 
     #[test]
+    fn initial_selection_spends_the_fresh_database_on_a_busy_attempt() {
+        use crate::{confine::Root, index::Indexer, markdown::mixed};
+
+        let dir = TestStore::new();
+        let data = dir.0.join("data");
+        let root = dir.0.join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("guide.md"), "[Guide](guide.md)\n").unwrap();
+        let writer = Writer::open(&data).unwrap().unwrap();
+        assert!(writer.created_empty);
+        writer.conn.busy_timeout(Duration::ZERO).unwrap();
+        let blocker = Connection::open(super::db_path(&data)).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, mixed());
+        assert!(ix.rehash().unwrap_err().is_busy());
+        assert_eq!(ix.writer().graph_version().unwrap(), 0);
+        assert!(ix.writer().queued().unwrap().is_empty());
+        assert!(!ix.writer().created_empty);
+
+        blocker.execute_batch("ROLLBACK").unwrap();
+        let report = ix.rehash().unwrap();
+        assert_eq!(report.version, Some(1));
+        assert_eq!(report.resolved, 1);
+    }
+
+    #[test]
     fn rollback_that_sqlite_cannot_confirm_poisons_the_writer() {
         let dir = TestStore::new();
         let mut writer = Writer::open(&dir.0).unwrap().unwrap();
@@ -1385,6 +1420,21 @@ impl WriteTxn<'_> {
     /// The transaction's connection, for reads; writes go through the methods below.
     pub fn conn(&self) -> &Connection {
         &self.writer.conn
+    }
+
+    /// A version-zero database may already contain facts. Check in the transaction that will replace them.
+    pub(crate) fn graph_is_empty(&self) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT NOT (EXISTS (SELECT 1 FROM files)
+                OR EXISTS (SELECT 1 FROM symbols)
+                OR EXISTS (SELECT 1 FROM sites)
+                OR EXISTS (SELECT 1 FROM edges)
+                OR EXISTS (SELECT 1 FROM edge_targets)
+                OR EXISTS (SELECT 1 FROM anchors)
+                OR EXISTS (SELECT 1 FROM names))",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     fn track<T>(&mut self, result: Result<T>) -> Result<T> {

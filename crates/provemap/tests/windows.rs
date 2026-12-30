@@ -164,6 +164,57 @@ fn index_diagnostics_preserve_cli_status() {
 
 #[cfg(feature = "index-diagnostics")]
 #[test]
+fn index_diagnostics_count_initial_and_rebuild_site_selection() {
+    let fixture = Fixture::new();
+    let run = |rebuild| {
+        let mut command = fixture.cmd("index");
+        if rebuild {
+            command.arg("--full");
+        }
+        let output = command
+            .env("PROVEMAP_INDEX_DIAGNOSTICS", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(status["index_state"], "ready");
+        let stderr = std::str::from_utf8(&output.stderr).unwrap();
+        let records: Vec<Value> = stderr
+            .lines()
+            .map(|line| {
+                serde_json::from_str(line.strip_prefix("provemap-index-diagnostic ").unwrap())
+                    .unwrap()
+            })
+            .collect();
+        let terminal = records.last().unwrap();
+        assert_eq!(terminal["event"], "trace_end");
+        assert_eq!(terminal["data"]["dropped_records"], 0);
+        let attempt = records
+            .iter()
+            .find(|record| record["event"] == "attempt")
+            .unwrap();
+        (status, attempt["data"]["counts"].clone())
+    };
+    let (first, initial) = run(false);
+    let (rebuilt, ordinary) = run(true);
+    assert_ne!(first["db_epoch"], rebuilt["db_epoch"]);
+    assert_eq!(first["edge_counts"], rebuilt["edge_counts"]);
+    assert_eq!(initial["initial_site_selection"], 1);
+    assert_eq!(initial["invalidation_file_queries"], 0);
+    assert_eq!(initial["invalidation_symbol_queries"], 0);
+    assert_eq!(initial["site_selection_queries"], 1);
+    assert_eq!(ordinary["initial_site_selection"], 0);
+    let file_queries = ordinary["invalidation_file_queries"].as_u64().unwrap();
+    assert!(file_queries > 0);
+    assert_eq!(ordinary["invalidation_symbol_queries"], 2 * file_queries);
+    assert!(ordinary["site_selection_queries"].as_u64().unwrap() > 1);
+    assert!(initial["selected_sites"].as_u64().unwrap() > 0);
+    assert_eq!(initial["selected_sites"], ordinary["selected_sites"]);
+    assert_eq!(initial["resolver_calls"], ordinary["resolver_calls"]);
+}
+
+#[cfg(feature = "index-diagnostics")]
+#[test]
 fn index_diagnostics_preserve_cli_failure_status() {
     let fixture = Fixture::new();
     let before_activation = fixture

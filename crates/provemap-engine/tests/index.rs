@@ -12,6 +12,225 @@ use provemap_engine::store::{self, Reader};
 use std::path::Path;
 use std::time::Duration;
 
+#[test]
+fn initial_selection_matches_the_ordinary_mixed_build_and_later_edits() {
+    use provemap_engine::{index::Indexer, markdown::mixed, store::Writer};
+
+    let base = tmp("initial_selection_mixed");
+    let root = base.join("root");
+    put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nedition = \"2021\"\n",
+    );
+    put(
+        &root,
+        "src/lib.rs",
+        "fn helper() {}\npub fn run() { helper(); }\n",
+    );
+    put(&root, "web/lib.ts", "export function helper() {}\n");
+    put(
+        &root,
+        "web/main.ts",
+        "import { helper } from './lib';\nexport function run() { helper(); }\n",
+    );
+    put(
+        &root,
+        "js/main.js",
+        "function helper() {}\nexport function run() { helper(); }\n",
+    );
+    put(
+        &root,
+        "py/main.py",
+        "def helper():\n    pass\n\ndef run():\n    helper()\n",
+    );
+    put(
+        &root,
+        "go/main.go",
+        "package main\nfunc helper() {}\nfunc main() { helper() }\n",
+    );
+    put(
+        &root,
+        "java/Main.java",
+        "class Main { static void helper() {} static void run() { helper(); } }\n",
+    );
+    put(
+        &root,
+        "guide.md",
+        "[Start](문서.md#start)\r\n\r\n`invoke()`\r\n",
+    );
+    put(&root, "문서.md", "# Start\r\n");
+
+    let fresh = base.join("fresh");
+    let ordinary = base.join("ordinary");
+    let writer = Writer::open(&fresh).unwrap().unwrap();
+    let mut candidate = Indexer::new(Root::new(&root).unwrap(), writer, mixed());
+    // This helper opens a copy of a previously created empty database, so it uses ordinary invalidation.
+    let mut reference = common::indexer_with(&root, &ordinary, mixed());
+    let a = candidate.rehash().unwrap();
+    assert_eq!(a, reference.rehash().unwrap());
+    assert_eq!(a.version, Some(1));
+    assert_eq!(a.resolved_by_partition.values().sum::<usize>(), a.resolved);
+    assert!(a.resolved >= 7);
+    let initial = dump(&fresh);
+    assert_eq!(initial, dump(&ordinary));
+    assert!(initial.lines().any(|line| line.ends_with("\tsilent")));
+    for key in ["partitions", "walk_inputs", "full_sweep_seen", "head"] {
+        assert_eq!(
+            candidate.writer().meta(key).unwrap(),
+            reference.writer().meta(key).unwrap()
+        );
+    }
+
+    put(&root, "web/lib.ts", "export function invoke() {}\n");
+    put(&root, "문서.md", "# End\r\n");
+    let paths = ["web/lib.ts".into(), "문서.md".into()];
+    assert_eq!(
+        candidate.update(&paths).unwrap(),
+        reference.update(&paths).unwrap()
+    );
+    let updated = dump(&fresh);
+    assert_ne!(updated, initial);
+    assert_eq!(updated, dump(&ordinary));
+    let rebuilt = base.join("rebuilt");
+    common::indexer_with(&root, &rebuilt, mixed())
+        .rehash()
+        .unwrap();
+    assert_eq!(updated, dump(&rebuilt));
+
+    let epoch = candidate.writer().db_epoch().unwrap();
+    candidate.writer().rebuild().unwrap();
+    assert_ne!(candidate.writer().db_epoch().unwrap(), epoch);
+    assert_eq!(candidate.rehash().unwrap().version, Some(1));
+    assert_eq!(dump(&fresh), updated);
+}
+
+#[test]
+fn initial_selection_preserves_an_invalidation_mutants_failure_and_retry() {
+    use provemap_engine::{
+        index::{Indexer, Invalidation},
+        markdown::mixed,
+        store::Writer,
+    };
+
+    let base = tmp("initial_selection_mutant");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "main.ts", "export function run() { missing(); }\n");
+    let writer = Writer::open(&data).unwrap().unwrap();
+    let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, mixed());
+    ix.invalidation = Invalidation {
+        changed_files: false,
+        names: false,
+        exports: false,
+        inputs: false,
+        paths: false,
+        targets: false,
+        shares: false,
+    };
+    assert!(matches!(
+        ix.rehash(),
+        Err(store::StoreError::Invalid(message)) if message.contains("sites without an edge")
+    ));
+    assert_eq!(ix.writer().graph_version().unwrap(), 0);
+    assert_eq!(ix.writer().meta("partitions").unwrap(), None);
+    assert!(ix.writer().files().unwrap().is_empty());
+    let pending = Reader::open(&data)
+        .unwrap()
+        .read(store::completion)
+        .unwrap()
+        .value;
+    assert_eq!(pending.queued, [store::HEAD_PATH, "main.ts"]);
+
+    ix.invalidation = Invalidation::default();
+    assert_eq!(ix.rehash().unwrap().version, Some(1));
+    let ordinary = base.join("ordinary");
+    common::indexer_with(&root, &ordinary, mixed())
+        .rehash()
+        .unwrap();
+    assert_eq!(dump(&data), dump(&ordinary));
+}
+
+#[test]
+fn initial_selection_does_not_skip_existing_facts_at_version_zero() {
+    use provemap_engine::{index::Indexer, markdown::mixed, store::Writer};
+
+    let base = tmp("initial_selection_zero_with_facts");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "main.ts", "export function run() { missing(); }\n");
+    let writer = Writer::open(&data).unwrap().unwrap();
+    // Simulate pre-existing orphan facts after the writer created the database. Ordinary
+    // invalidation reads this row before replacing it, so a bad value must still surface.
+    let raw = rusqlite::Connection::open(data.join("graph.db")).unwrap();
+    raw.execute(
+        "INSERT INTO symbols (path, kind, qualified_name, ordinal, name, name_start, name_end,
+            item_start, item_end, attributes, language)
+         VALUES ('main.ts', 'function', 'run', 0, X'AA', 0, 1, 0, 1, '[]', 'typescript')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(writer.graph_version().unwrap(), 0);
+    assert!(writer.files().unwrap().is_empty());
+    let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, mixed());
+    assert!(matches!(
+        ix.rehash(),
+        Err(store::StoreError::Sqlite(
+            rusqlite::Error::InvalidColumnType(4, _, _)
+        ))
+    ));
+    assert_eq!(ix.writer().graph_version().unwrap(), 0);
+    assert_eq!(ix.writer().meta("partitions").unwrap(), None);
+    assert_eq!(
+        raw.query_row("SELECT count(*) FROM symbols", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn initial_selection_keeps_a_custom_dispatch_invalidation_hook() {
+    use provemap_engine::{
+        index::{Dispatch, Extraction, Extractor, Indexer, SiteRow, SymbolRow},
+        model::{Edge, SymbolKey},
+        store::Writer,
+        toy::Toy,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct Observed(Arc<AtomicBool>);
+    impl Extractor for Observed {
+        fn name(&self) -> &'static str {
+            "typescript"
+        }
+        fn language(&self, path: &str) -> Option<&'static str> {
+            Toy.language(path)
+        }
+        fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
+            Toy.extract(language, path, text)
+        }
+        fn resolve(&self, conn: &rusqlite::Connection, site: &SiteRow) -> store::Result<Edge> {
+            Toy.resolve(conn, site)
+        }
+        fn comparable(&self, symbols: &mut [(u32, SymbolKey, SymbolRow)]) {
+            if !symbols.is_empty() {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    let base = tmp("initial_selection_custom");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "main.toy", "def target\nuse target\n");
+    let writer = Writer::open(&data).unwrap().unwrap();
+    let observed = Arc::new(AtomicBool::new(false));
+    let dispatch = Dispatch::new(vec![Box::new(Observed(observed.clone()))]);
+    let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, dispatch);
+    assert_eq!(ix.rehash().unwrap().resolved, 1);
+    assert!(observed.load(Ordering::Relaxed));
+}
+
 /// Architecture §5: a row's language is its owner partition, not the dialect the extractor parsed it as (`cargo` is a
 /// Rust input), and a path no extractor owns carries the detector's label (S5-1).
 #[test]
