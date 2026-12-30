@@ -40,9 +40,9 @@ pull-request tier; what runs where is in "Test tiers" and "CI".
   `status.md` is used.
 - One branch per task and a pull request into `main`. The proof goes in the pull-request description; no status log is
   written per pull request.
-- Registry dependencies, transitive ones included, use versions published at least 7 days before they are added or
-  bumped; `Cargo.lock` (committed) fixes the exact versions; git dependencies are pinned by the full commit SHA of a
-  release tag.
+- Registry dependencies use the latest published release at the time they are added or upgraded, pinned exactly
+  (transitive ones: the latest their requirements allow), never a yanked release or a pre-release; `Cargo.lock`
+  (committed) fixes the exact versions; git dependencies are pinned by the full commit SHA of a release tag.
 - One pull request may upgrade several, listing each old and new version in its description. A pull request that changes
   `Cargo.lock` lists every new or changed package with its publication date.
 
@@ -134,7 +134,7 @@ with `--ignore-scripts`).
 Tools not in this table are not run, and no other third-party code or binary either (corpus content, other downloaded
 tools, package install scripts, SQL from a corpus), except comparison and evaluation tools under "Comparison and
 evaluation tools" and what this file allows for reviewed corpora: this machine holds the owner's credentials and other
-projects (D-028). Tools installed with `cargo install` or npm follow the same 7-day version rule as dependencies.
+projects (D-028). Tools installed with `cargo install` or npm follow the same version rule as dependencies.
 
 When isolation is needed, use only Microsoft Execution Containers (MXC); never Windows Sandbox or a virtual machine.
 Comparison and evaluation tools run under their conditions need none. MXC is a development and evaluation harness, never
@@ -152,7 +152,8 @@ committed files equal the conversion.
 
 A **data bump** is one pull request:
 
-1. Pick a release at least 7 days old (`gh release list --repo github-linguist/linguist`) and resolve its tag to a commit
+1. Pick the latest release, no pre-release (`gh release list --repo github-linguist/linguist`), and resolve its tag
+   to a commit
    (`gh api repos/github-linguist/linguist/git/ref/tags/<tag>`).
 2. Fetch the four files by commit (`gh api -H "Accept: application/vnd.github.raw" "repos/github-linguist/linguist/contents/<path>?ref=<commit>"`),
    update `PIN.toml` and the constants copied by hand at the top of `tests/detect.rs`.
@@ -177,20 +178,20 @@ of `NOTICE`.
 A code or documentation analysis tool named in the owner's request for a comparison or evaluation, or in an approved
 plan, may be installed and run by any agent the work is delegated to, without further approval (D-028), when all of
 these conditions hold. They are the isolation the owner chose for such tools, in place of a VM or MXC. They limit
-accidental exposure and side effects; against a malicious tool the barrier is the age rule and the static review,
-since the tool still runs as the owner's Windows user. For the tools D-035 names, only the dependency age rule and
-the static review remain of that barrier. A tool that cannot meet one is not run; ask the owner.
+accidental exposure and side effects; against a malicious tool the barrier is the static review, since the tool
+still runs as the owner's Windows user; no waiting period keeps out a release later withdrawn or found malicious
+(D-055). A tool that cannot meet one is not run; ask the owner.
 
 1. **Request:** the delegating brief and the record (8) quote what names each tool: the owner's words in the current
    session or in a `status.md` Log entry, with the date, or the approved plan's text with its file, step and revision.
    A request that names no tool is answered by proposing candidates; the owner naming them is the request. An agent
    never adds a tool.
-2. **Version:** the newest release published at least 7 days before the run, or the version the owner or the plan
-   names if it is that old, from the tool's own registry or release page (npm, PyPI, crates.io, GitHub releases). Its
-   whole dependency tree is resolved against the same cutoff (npm `--before <date>`, uv `--exclude-newer <date>`);
-   record the resolved packages with their publication dates. For CodeGraph and graphify, D-035 replaces the tool's
-   age rule: the tool is the release tag D-035 names, with no age wait, while its dependency tree keeps the 7-day
-   cutoff, enforced and recorded as D-035 states, or the tool is not run.
+2. **Version:** the latest published release at the time of the run, or the version the owner or the plan names,
+   pinned exactly, from the tool's own registry or release page (npm, PyPI, crates.io, GitHub releases); never a
+   yanked release or a pre-release. Its whole dependency tree takes the latest releases its requirements allow;
+   record the resolved packages with their publication dates. For CodeGraph and graphify, the tool is the release
+   tag D-035 names; its dependency tree is recorded as D-035 states, without its age cutoff (D-055), or the tool is
+   not run.
 3. **Static review first:** read how it installs and what it does at run time: telemetry, update checks, downloads,
    LLM or other network calls, files read or written outside the directories it is given, background processes,
    commands that change host, editor or agent configuration, and whether it executes, loads or installs anything
@@ -256,7 +257,8 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   only in a half; and the tier-table check. Moving a target between the halves changes `$heavy` and is a change to
   `scripts/` and `.github/` (owner approval); it moves no test out of the pull-request tier. `test-heavy` only restores
   the cargo cache; `test-rest` saves it on a push to `main`.
-- Workflows pin actions by commit SHA (official actions only: checkout and cache, each from a release at least 7 days old), use `permissions: contents: read` (the
+- Workflows pin actions by commit SHA (official actions only: checkout and cache, each from the latest release when
+  added or upgraded, no pre-release), use `permissions: contents: read` (the
   job `ci` adds `actions: read` to read its own run's job times), check out with `persist-credentials: false`, never use
   `pull_request_target` or `workflow_run` with a pull-request checkout, and never open pull requests.
 - CI never runs oracles; it compares against committed golden files.
@@ -301,8 +303,8 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   packages; when that fails it saves nothing and the job's result is unchanged. Cargo checks its own fingerprints, and
   every command still runs on a hit. The first run of a new workflow is cold; the budget is judged on cold runs.
 - **cargo-deny** is installed from the official release asset recorded in "Tools", verified against the pinned SHA-256
-  before it is extracted; there is no fallback to another version or source. A new version follows the 7-day rule and
-  records its digest.
+  before it is extracted; there is no fallback to another version or source. A new version is the latest release, not a
+  pre-release, and records its digest.
 - **Nightly.** `.github/workflows/nightly.yml` (daily and on `workflow_dispatch`, on `windows-2025`, 60-minute limit) runs
   `cargo test --release --locked --workspace -- --ignored`; it restores and saves no cache. Its failures block the next
   merge through the gate in "Review and merge".
