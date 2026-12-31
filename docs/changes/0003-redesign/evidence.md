@@ -48,8 +48,13 @@ The saving of a question is 1 − tool / text, averaged over its rounds; the fig
 which favours the tools. The keys of 11 of the 16 Python and TypeScript questions were made at least partly with
 `git grep`, which favours text search. The cost of an MCP tool description was not counted, which favours the tool.
 The Python verdict hangs on one ruling decided two to one (question G8): turned the other way, the group is unclear.
-A driver error let two second-round runs share a folder; both were void and were run once more before any answer was
-scored. There was no existing graph tool and no confidence interval.
+There was no existing graph tool and no confidence interval.
+
+**Void runs.** A driver error treated the second-round text-search run of SQL question P1 as ended while it still ran, so
+both second-round runs of question P3 started in the folder it was still using. That P1 run, whose answer was not
+collected, and the P3 text-search run, during which the folder held another run's answer, were void and were each run
+once more before any answer was scored. The P3 run with the tool stands: it kept its own question, its commands never
+touched the file the P1 run had written there, and the answer collected from it is its own.
 
 **What a reader cannot do from here:** the protocol, the answers, the rulings, the scripts and the SQL material are on
 the development machine only, so these figures cannot be reproduced from the repository.
