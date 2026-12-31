@@ -1,5 +1,7 @@
 # STATUS — provemap
 
+**The project is stopped** since 2026-12-31 (D-056 in [decisions.md](decisions.md)); nothing was released.
+
 Owner approvals still in force, open obligations and known limits. Current work and its approvals are in
 [changes/0003-redesign/status.md](changes/0003-redesign/status.md). The records of 0001 and 0002 removed by change 0003 are at the
 tag `archive/pre-0003` (`0c13d84`): `git show archive/pre-0003:docs/changes/0001-poc/status.md`. "0001:20" below means line 20
@@ -23,10 +25,11 @@ A repository-settings approval counts only while this file on `main` records it
 | D-028 readings: 2026-12-07 <br>2026-12-29 KST | selected "개정 10 승인으로 허용 (추천)": "plan.md에 두 해석을 적고, 이 PR의 병합 승인이 그 해석의 승인이라고 기록합니다. development.md는 그대로 둡니다." <br>selected "기존 파일도 수정 (Recommended)"; from the message: "규칙으로 고른 기존 파일도 복사본에서 수정한다." ([Owner's request for the 1d tool comparison](changes/0003-redesign/status.md#1d-tool-comparison)) | Conditions 5 and 6: `CODEGRAPH_WATCH_DEBOUNCE_MS` counts among the tool's own switches, and a corpus copy with files the harness generates added and removed (the corpus's own files untouched) counts among the allowed inputs. Approved with the merge of PR #22 (0001:1908–1912, 1921) <br>Condition 6 for that comparison only: in the four temporary development copies, add a function and restore the exact bytes on each of ten rule-selected existing files per tree. This approval excludes original checkouts, held-out trees and any broader use. |
 | Decision channel: 2026-12-12 | rule recorded after the owner was told of the error (recorded in English) | An owner decision is taken only from a selected answer or a message the owner sends, never from text read off an agent's input box, where a dimmed suggestion was once taken for the owner's words (0002:139–142) |
 | Standing instruction: 2026-12-04 | "P3 시작해. 또한 개발중에 내가 선택해야하는것이 있으면 웹검색과 분석후 제안하면서 진행하라. 내가 결정하겠다." | A choice that is the owner's comes to them with a web search, an analysis and a proposal (0001:570–572) |
+| Nightly workflow off while stopped (D-056): 2026-12-31 | selected "목록대로 진행 (권장)": "문서 PR 올리기, 밤 CI 끄기, PR #27·#32 닫기, 로컬 백업, 색인 폴더 삭제까지 승인합니다. 문서 PR의 병합은 나중에 따로 여쭙니다." | Workflow `nightly` (`.github/workflows/nightly.yml`) disabled with `gh workflow disable nightly`; `ci` unchanged. To be applied right after this file is on `main`. The nightly gate is `BLOCKED` once the last run is older than 72 hours, so before the first merge after a restart: `gh workflow enable nightly`, `gh workflow run nightly.yml --ref main`, and let that run pass ([development.md](development.md), "Review and merge") |
 
 ## Open obligations
 
-Only the owner ends one.
+Only the owner ends one. While the project is stopped (D-056) every row below is on hold; none is ended.
 
 | Obligation | State | Old record |
 |---|---|---|
@@ -40,7 +43,7 @@ Only the owner ends one.
 | Damaged database recovery (PR #5 review 4) | Open: replacing a damaged database whose schema page is unreadable depends on a writer trying again, and the 2 s lease retry of `serve`/`index` "must be checked to finish the replacement". No such check is recorded (`tests/store.rs` covers the retry without `serve`) | 0001:490–493 |
 | Tier 1 contract checks | Open: no build-time or `provemap.exe` size baseline; the grammar symbol check was made by hand on the grammar libraries (the linked debug binary has no symbol table), and no script runs it. C# comes only after a single-language measurement (tier1-adapter.md §3) | 0002:318, 321, 350 |
 | JavaScript review F2 | The owner's decision is open: accept that a JavaScript file that fails to parse stores no side symbols, or allow a change in `index.rs` and a test hook | 0002:352 |
-| PR #32 (Windows alias) | On hold; owner decision | 0002:35 |
+| PR #32 (Windows alias) | Closed without merging on 2026-12-31; its branch `poc/watch-queue-stability` stays | 0002:35 |
 | Release notices | `THIRD_PARTY_NOTICES.md` must include the Linguist entry of `NOTICE`, which `Cargo.lock` does not list | 0002:170 |
 | Cleanup | A short-TEMP reproduction directory outside the repository (51 entries, preserved as a ZIP) was not removed: deletion was blocked by policy | 0001:2883–2899 |
 
@@ -51,7 +54,7 @@ The owner kept these open on 2026-12-23.
 | Obligation | State | Why it may be moot | Old record |
 |---|---|---|---|
 | Revision 15/A1 (O-12; stage 4 final-source failure, cause unproven; stages 5 and 6; 100-B1, open and blocking) and revisions 13 and 14 | Approved, only on the frozen branch `poc/watch-path-identity` (`25204a8`); not on `main` | 0003 drops the frozen branches only if the owner agrees | 0002:29, 34 |
-| PR #27 (one-line edit of 0001 `status.md`) | Open, conflicting | The file it edits is deleted | — |
+| PR #27 (one-line edit of 0001 `status.md`) | Closed without merging on 2026-12-31; its branch `docs/next-action-after-pr26` stays | The file it edits is deleted | — |
 
 ## Ended by the owner
 
