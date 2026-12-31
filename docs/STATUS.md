@@ -1,5 +1,7 @@
 # STATUS — provemap
 
+**The project is stopped** since 2026-12-31 (D-056 in [decisions.md](decisions.md)); nothing was released.
+
 Owner approvals still in force, open obligations and known limits. Current work and its approvals are in
 [changes/0003-redesign/status.md](changes/0003-redesign/status.md). The records of 0001 and 0002 removed by change 0003 are at the
 tag `archive/pre-0003` (`0c13d84`): `git show archive/pre-0003:docs/changes/0001-poc/status.md`. "0001:20" below means line 20
@@ -23,10 +25,11 @@ A repository-settings approval counts only while this file on `main` records it
 | D-028 readings: 2026-12-07 <br>2026-12-29 KST | selected "개정 10 승인으로 허용 (추천)": "plan.md에 두 해석을 적고, 이 PR의 병합 승인이 그 해석의 승인이라고 기록합니다. development.md는 그대로 둡니다." <br>selected "기존 파일도 수정 (Recommended)"; from the message: "규칙으로 고른 기존 파일도 복사본에서 수정한다." ([Owner's request for the 1d tool comparison](changes/0003-redesign/status.md#1d-tool-comparison)) | Conditions 5 and 6: `CODEGRAPH_WATCH_DEBOUNCE_MS` counts among the tool's own switches, and a corpus copy with files the harness generates added and removed (the corpus's own files untouched) counts among the allowed inputs. Approved with the merge of PR #22 (0001:1908–1912, 1921) <br>Condition 6 for that comparison only: in the four temporary development copies, add a function and restore the exact bytes on each of ten rule-selected existing files per tree. This approval excludes original checkouts, held-out trees and any broader use. |
 | Decision channel: 2026-12-12 | rule recorded after the owner was told of the error (recorded in English) | An owner decision is taken only from a selected answer or a message the owner sends, never from text read off an agent's input box, where a dimmed suggestion was once taken for the owner's words (0002:139–142) |
 | Standing instruction: 2026-12-04 | "P3 시작해. 또한 개발중에 내가 선택해야하는것이 있으면 웹검색과 분석후 제안하면서 진행하라. 내가 결정하겠다." | A choice that is the owner's comes to them with a web search, an analysis and a proposal (0001:570–572) |
+| Nightly workflow off while stopped (D-056): 2026-12-31 | selected "목록대로 진행 (권장)": "문서 PR 올리기, 밤 CI 끄기, PR #27·#32 닫기, 로컬 백업, 색인 폴더 삭제까지 승인합니다. 문서 PR의 병합은 나중에 따로 여쭙니다." | Workflow `nightly` (`.github/workflows/nightly.yml`) disabled with `gh workflow disable nightly`; `ci` unchanged. To be applied right after this file is on `main`. The nightly gate is `BLOCKED` once the last run is older than 72 hours, so before the first merge after a restart: `gh workflow enable nightly`, `gh workflow run nightly.yml --ref main`, and let that run pass. A later pass at the same head commit does not clear a failure: if the gate stays `BLOCKED`, take the "fix" or "owner" route of step 5 in [development.md](development.md#review-and-merge), "Review and merge" |
 
 ## Open obligations
 
-Only the owner ends one.
+Only the owner ends one. While the project is stopped (D-056) every row below is on hold and none is ended, except that the owner had pull requests #27 and #32 closed without merging; the finding behind #32 (Windows alias) stays open and on hold.
 
 | Obligation | State | Old record |
 |---|---|---|
@@ -40,9 +43,9 @@ Only the owner ends one.
 | Damaged database recovery (PR #5 review 4) | Open: replacing a damaged database whose schema page is unreadable depends on a writer trying again, and the 2 s lease retry of `serve`/`index` "must be checked to finish the replacement". No such check is recorded (`tests/store.rs` covers the retry without `serve`) | 0001:490–493 |
 | Tier 1 contract checks | Open: no build-time or `provemap.exe` size baseline; the grammar symbol check was made by hand on the grammar libraries (the linked debug binary has no symbol table), and no script runs it. C# comes only after a single-language measurement (tier1-adapter.md §3) | 0002:318, 321, 350 |
 | JavaScript review F2 | The owner's decision is open: accept that a JavaScript file that fails to parse stores no side symbols, or allow a change in `index.rs` and a test hook | 0002:352 |
-| PR #32 (Windows alias) | On hold; owner decision | 0002:35 |
+| PR #32 (Windows alias) | Closed without merging on 2026-12-31; its branch `poc/watch-queue-stability` stays | 0002:35 |
 | Release notices | `THIRD_PARTY_NOTICES.md` must include the Linguist entry of `NOTICE`, which `Cargo.lock` does not list | 0002:170 |
-| Cleanup | A short-TEMP reproduction directory outside the repository (51 entries, preserved as a ZIP) was not removed: deletion was blocked by policy | 0001:2883–2899 |
+| Cleanup | A short-TEMP reproduction directory outside the repository (51 entries, preserved as a ZIP) was not removed then: deletion was blocked by policy. On 2026-12-31 it was no longer there; the ZIP remains | 0001:2883–2899 |
 
 ### Waiting for the decision after step 1 of 0003
 
@@ -51,7 +54,7 @@ The owner kept these open on 2026-12-23.
 | Obligation | State | Why it may be moot | Old record |
 |---|---|---|---|
 | Revision 15/A1 (O-12; stage 4 final-source failure, cause unproven; stages 5 and 6; 100-B1, open and blocking) and revisions 13 and 14 | Approved, only on the frozen branch `poc/watch-path-identity` (`25204a8`); not on `main` | 0003 drops the frozen branches only if the owner agrees | 0002:29, 34 |
-| PR #27 (one-line edit of 0001 `status.md`) | Open, conflicting | The file it edits is deleted | — |
+| PR #27 (one-line edit of 0001 `status.md`) | Closed without merging on 2026-12-31; its branch `docs/next-action-after-pr26` stays | The file it edits is deleted | — |
 
 ## Ended by the owner
 
@@ -82,7 +85,7 @@ Recorded only in the deleted files, or found since and recorded here; limits tha
 - No per-site review is recorded for the diff of the `typescript-swr` and `typescript-mobx` goldens regenerated on 2026-12-17 (0002:314).
 - A namespace imported from a file that declares it in several bodies was left untested when the rule for merged declarations was added (0002:339).
 - CodeGraph as a comparison tool (S1(a) review; needed again for G2 of 0003): the machine code of its native kernel cannot be reviewed statically, and `init -y` could install git hooks when watching is disabled in a git repository, which the inputs of that run could not reach on Windows (`docs/changes/0002-multilang/s1-report.md` at the tag, lines 82–84).
-- The branch `poc/stage4-evidence-versioned-keys` (`e875512`) is local only; no tag preserves it.
+- The branch `poc/stage4-evidence-versioned-keys` (`e875512`) was never on GitHub and no tag preserves it; since 2026-12-31 it exists only in a Git bundle on the development machine (D-056).
 - A crate that exports an attribute macro named `test`, `bench`, `derive` or `global_allocator`, brought in by `#[macro_use] extern crate`, takes the name from the standard prelude unseen: links stay `resolved` although the macro may rewrite the item or add items (rustc 1.100.1; architecture.md §7). A correct fix needs the extractor, the resolver and invalidation.
 - Resolving Rust references can be very slow, and no limit of architecture.md §10 bounds its time. Every method call reads all methods of that name in the repository, and a reference to a local reads all bindings of that name in the file. Measured with a release build of `75cdffa5242106f74ce1a9cea015f762bd9e86d2` (`cargo build --release --locked`, cargo and rustc 1.100.1), Windows 11 build 26300, invented Rust trees and provemap's own tree, single runs, with another job at times on the machine: 800 identical files took 66 s and 2,000 had not finished at 840 s; three call-heavy files of 20,000 lines took 233 s. Both lookups also run in real trees, but their severe slowdown was not seen in the 12 Rust development corpora or in provemap's own tree. Adding or removing a `.rs` file resolves every Rust reference again. A third cost in that build, the context of a file computed anew for every reference, was removed by pull request #106: a resolve pass of the indexer computes it once for each file.
 - Long paths break the database and the watcher. The database cannot be created with a `LOCALAPPDATA` of 194 characters or more (default placement) or a repository root of 216 or more (`--in-repository`); with a root of 260 or more, `serve` runs without its watcher. Cause: the executable declares no `longPathAware` manifest, so `LongPathsEnabled` = 1 does not help, and SQLite and `notify` get paths without `\\?\`, so both stop at 260 characters. Symptoms: `index` and `serve` fail with `operation failed` and no reason (at `--in-repository` roots 216–223 so do `status`, `explore` and the session-start hook). From a root of 224 there, or a `LOCALAPPDATA` of 202, no `graph.db` is left: `status` answers `not_created`, `explore` advises `provemap index`, which fails again, and the hook reports `building` although no index is ever built. A lost watcher is not reported: an edit shows only at the periodic sweep (every 10 s by default). No wrong or silently incomplete `explore` answer was seen in the cases tried (answers before the sweep said `stale` or not complete), and long source paths inside a short root gave the same graph. Way round: a shorter `LOCALAPPDATA` or root. The default placement instead of `--in-repository` also avoids a long root's database limit, not its watcher limit. An `--in-repository` repository renamed or moved to a shorter path answers `not_owned` until the engine folders (16 hex digits) left in the repository's `.provemap` are removed (the removal was read from the code, not run). Measured on small invented repositories (1 to 20 files) with a debug build of `58a03870383d39d61e0ceef12d1cb5415915c567` (`cargo build --locked`, cargo and rustc 1.100.1), Windows 11 build 26300, `LongPathsEnabled` = 1; 0 was not tested.

@@ -4,8 +4,9 @@ Local, Windows-first code and docs graph for AI coding agents. Every answer name
 how each place is known: `exact`, `scoped` and `import` are proven links, everything else is marked as `possible` or
 as text.
 
-> **Windows development build** — a CLI and an MCP server with one read-only tool, not released. Host acceptance is
-> still open ([STATUS](docs/STATUS.md)). The redesign in [change 0003](docs/changes/0003-redesign/spec.md) is being built:
+> **Development stopped on 2026-12-31** ([D-056](docs/decisions.md)). Nothing was released: this is a Windows
+> development build, a CLI and an MCP server with one read-only tool. Host acceptance is still open
+> ([STATUS](docs/STATUS.md)). The redesign in [change 0003](docs/changes/0003-redesign/spec.md) stopped part-way:
 > the plain-text answers of step 1 are in, the later steps are not.
 
 ## Try it on Windows
@@ -72,7 +73,7 @@ SQLite (WAL) and the official Rust MCP SDK.
 | [docs/architecture.md](docs/architecture.md) | Components and contracts |
 | [docs/decisions.md](docs/decisions.md) | Decision log with authority and revisit conditions |
 | [docs/development.md](docs/development.md) | Commands, review and merge, CI, corpora and oracles |
-| [docs/changes/0003-redesign](docs/changes/0003-redesign/spec.md) | The current redesign: intent, spec, plan and status |
+| [docs/changes/0003-redesign](docs/changes/0003-redesign/spec.md) | The redesign, stopped part-way: intent, spec, plan and status |
 
 ## License
 
