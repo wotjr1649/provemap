@@ -56,5 +56,7 @@ collected, and the P3 text-search run, during which the folder held another run'
 once more before any answer was scored. The P3 run with the tool stands: it kept its own question, its commands never
 touched the file the P1 run had written there, and the answer collected from it is its own.
 
-**What a reader cannot do from here:** the protocol, the answers, the rulings, the scripts and the SQL material are on
-the development machine only, so these figures cannot be reproduced from the repository.
+**What a reader cannot do from here:** the protocol, the answers, the rulings, the scripts and the SQL questions and
+keys are on the development machine only, so these figures cannot be reproduced from the repository. The trees, the
+programs and the index of the trial were removed from that machine the same day (D-056), so a new run has to fetch and
+build them again.
